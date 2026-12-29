@@ -112,6 +112,13 @@ a.botao.claro{background:#fff;border:1px solid #8f8a84;color:var(--tinta)}
 .bolha{display:inline-block;min-width:1.35em;padding:0 .35em;border-radius:1em;background:var(--laranja);color:#111;font-size:.8em;text-align:center;line-height:1.5}
 .alerta-calc{margin:0 0 1rem;padding:.7rem .9rem;border-left:4px solid var(--laranja);background:#fff3ea}
 .visor{width:min(720px,calc(100vw - 1rem))}
+/* modo de teste e convite para instalar */
+#faixa-teste{position:sticky;top:56px;z-index:4;display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;justify-content:center;padding:.6rem 1rem;background:#ffd21f;color:#171717;border-bottom:4px solid #111}
+html.simples #faixa-teste{top:70px}
+#faixa-teste button{min-height:38px;background:#111;color:#fff;border-color:#111}
+#convite{display:grid;grid-template-columns:auto 1fr auto;gap:.6rem 1rem;align-items:center;max-width:1180px;margin:1rem auto 0;padding:.9rem 1rem;background:#fff;border:2px solid var(--laranja);border-radius:10px}
+.passos{margin:0;padding-left:1.4rem;display:grid;gap:.7rem}
+@media(max-width:760px){#convite{grid-template-columns:auto 1fr;margin:1rem 1rem 0}#convite .acoes{grid-column:1/-1}#convite .acoes button{flex:1}}
 /* calculadora */
 .preco{background:#111;color:#fff;border:0;position:sticky;top:76px}
 .preco h2,.preco label{color:#fff}.preco .fraco{color:#bdb8b2}

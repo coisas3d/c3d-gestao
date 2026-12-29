@@ -9,7 +9,10 @@
 <link rel="icon" href="img/icone-192.png">
 <link rel="apple-touch-icon" href="img/icone-192.png">
 <link rel="manifest" href="manifest.json">
-<link rel="stylesheet" href="estilo.css?v=10">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="C3D Gestão">
+<link rel="stylesheet" href="estilo.css?v=11">
 </head>
 <body>
 <main id="login" hidden>
@@ -19,6 +22,8 @@
     <label>Senha <input type="password" name="senha" autocomplete="current-password" required></label>
     <p class="erro" role="alert"></p>
     <button class="principal">Entrar</button>
+    <button type="button" id="instalar-login">Instalar como aplicativo</button>
+    <p class="fraco pequeno" style="margin:0">Entra por link? Abra de novo o link que você recebeu.</p>
   </form>
 </main>
 <div id="app" hidden>
@@ -29,14 +34,18 @@
     </nav>
     <button id="conta" class="texto">Conta</button>
   </header>
+  <div id="faixa-teste" class="nao-imprimir" role="status" hidden></div>
+  <section id="convite" class="nao-imprimir" hidden><img src="img/icone-192.png" alt="" width="56" height="56"><div><b>Coloque a Coisas 3D na tela do celular</b><br><span class="pequeno">Abra tocando no ícone, sem procurar o link.</span></div>
+    <div class="acoes"><button type="button" id="convite-nao">Agora não</button><button type="button" id="convite-sim" class="principal">Instalar</button></div></section>
   <main id="tela"></main>
 </div>
 <dialog id="dlg"></dialog>
 <div id="aviso" role="status"></div>
-<script src="config.js?v=10"></script>
-<script src="app.js?v=10"></script>
-<script src="calculadora.js?v=10"></script>
-<script src="solicitacoes.js?v=10"></script>
+<script src="config.js?v=11"></script>
+<script src="app.js?v=11"></script>
+<script src="calculadora.js?v=11"></script>
+<script src="solicitacoes.js?v=11"></script>
+<script src="instalar.js?v=11"></script>
 <script>iniciar();</script>
 </body>
 </html>

@@ -176,7 +176,7 @@ async function verSolicitacao(id) {
     ${pronta ? `<div class="grade"><a class="botao claro" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar ao cliente no WhatsApp</a><button type="button" class="principal" id="converter">Transformar em pedido</button></div>` : ''}
     ${solVencida(s) && E.vendedor ? '<p class="alerta-prod">A validade passou. Peça ao Jellison para atualizar o orçamento.</p>' : ''}
     <label class="motivo" hidden>Por que encerrar? <input name="motivo" maxlength="200" placeholder="Ex.: cliente desistiu"></label>
-    <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${aberta ? '<button type="button" class="perigo" id="encerrar">Encerrar</button>' : ''}${analisar ? `<button type="button" id="rascunho">Guardar rascunho</button><button class="${pronta ? '' : 'principal'}">${s.status === 'respondida' ? 'Atualizar orçamento' : 'Enviar ao vendedor'}</button>` : ''}</div>`,
+    <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${aberta ? '<button type="button" class="perigo" id="encerrar">Encerrar</button>' : s.status === 'encerrada' && !E.vendedor ? '<button type="button" class="perigo" id="apagar">Era teste: apagar</button>' : ''}${analisar ? `<button type="button" id="rascunho">Guardar rascunho</button><button class="${pronta ? '' : 'principal'}">${s.status === 'respondida' ? 'Atualizar orçamento' : 'Enviar ao vendedor'}</button>` : ''}</div>`,
   async (f) => { await responder(f, s.id, true); avisar(`Orçamento da solicitação nº ${s.id} enviado para ${s.vendedor}.`); navegar(); });
   if (!analisar) f.onsubmit = (ev) => ev.preventDefault();
   const tentar = (id, fn) => { const b = $(id, f); if (b) b.onclick = async () => { b.disabled = true; $('.erro', f).textContent = ''; try { await fn(b); } catch (e) { $('.erro', f).textContent = e.message; } b.disabled = false; }; };
@@ -187,6 +187,7 @@ async function verSolicitacao(id) {
     if (!f.motivo.value.trim()) throw new Error('Informe o motivo.');
     await api('POST', `/solicitacoes/${s.id}/encerrar`, { motivo: f.motivo.value }); $('#dlg').close(); avisar('Solicitação encerrada.'); navegar();
   });
+  if ($('#apagar', f)) $('#apagar', f).onclick = () => { $('#dlg').close(); apagarRegistro('solicitacoes', s.id, 'a solicitação'); };
   if (pronta) $('#converter', f).onclick = () => { $('#dlg').close(); converter(s); };
   $$('[data-calc]', f).forEach((b) => tentar(`[data-calc="${b.dataset.calc}"]`, async () => {
     await responder(f, s.id, false); // guarda o que já foi digitado

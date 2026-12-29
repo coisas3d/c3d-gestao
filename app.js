@@ -21,7 +21,10 @@ const codigoLink = (/^#acesso=([0-9a-f]{48})$/.exec(location.hash) || [])[1];
 let token = codigoLink ? 'v_' + codigoLink : guarda.ler();
 const porLink = token.startsWith('v_');
 if (codigoLink && (!guarda.ler() || guarda.ler().startsWith('v_'))) guarda.por(token);
-if (porLink) { document.documentElement.classList.add('simples'); $('link[rel=manifest]').remove(); }
+// iPhone: o aplicativo não enxerga o que o navegador guardou, então o ícone precisa levar o endereço com o código.
+// Nos outros aparelhos o código guardado vale também para o aplicativo.
+const ehIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (/mac/i.test(navigator.platform) && navigator.maxTouchPoints > 1);
+if (porLink) { document.documentElement.classList.add('simples'); if (ehIOS) $('link[rel=manifest]').remove(); }
 let E = { produtos: [], clientes: [], vendedores: [], pagamentos: [] };
 let pedido = pedidoNovo();
 function pedidoNovo() { return { vendedor: '', cliente: '', data: hoje(), pagamento: '', desconto: '', motivo: '', observacao: '', itens: new Map(), bonus: new Map(), chave: '' }; }
@@ -40,7 +43,7 @@ async function api(metodo, rota, corpo) {
   try {
     r = await fetch(API + rota, {
       method: metodo,
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      headers: { 'Content-Type': 'application/json', 'X-Modo': E.teste ? 'teste' : 'real', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
       body: corpo ? JSON.stringify(corpo) : undefined,
       signal: AbortSignal.timeout(20000),
     });
@@ -48,6 +51,7 @@ async function api(metodo, rota, corpo) {
   const d = await r.json().catch(() => ({}));
   if (r.status === 401 && porLink) { linkInvalido(); throw new Error(d.erro); }
   if (r.status === 401 && rota !== '/entrar') { sair(); throw new Error('Entre de novo com a senha.'); }
+  if (r.status === 409 && /modo de teste foi/.test(d.erro)) navegar(); // o modo mudou: atualiza o aviso no alto da tela
   if (!r.ok) throw new Error(d.erro || 'O servidor não respondeu como esperado.');
   return d;
 }
@@ -55,7 +59,7 @@ let relogio;
 function avisar(t) { $('#aviso').textContent = t; clearTimeout(relogio); relogio = setTimeout(() => { $('#aviso').textContent = ''; }, 5000); }
 async function recarregar() {
   E = await api('GET', '/inicio');
-  mostrarAvisos(E.avisos);
+  mostrarAvisos(E.avisos); mostrarTeste(); mostrarConvite();
   // busca as miniaturas só quando alguma foto é nova ou mudou
   if (E.produtos.some((p) => p.imagem_em && minis.get(p.id)?.em !== p.imagem_em)) {
     try { minis = new Map((await api('GET', '/minis')).minis.map((m) => [m.produto_id, { em: m.imagem_em, src: m.mini }])); } catch (e) { if (!token) throw e; }
@@ -98,8 +102,12 @@ $('#conta').onclick = async () => {
   const f = janela(`<h2>Acessos</h2>${lista.map((x) => `<div class="pilha"><div><b>${esc(x.vendedor)}</b><br><span class="fraco pequeno">${x.criado_em ? `Link criado em ${new Date(x.criado_em).toLocaleDateString('pt-BR')}` : 'Ainda sem link'}. Vende, pede orçamento, vê as próprias vendas e consulta o estoque.</span></div>
     <div class="acoes" style="justify-content:flex-start"><button type="button" data-criar="${esc(x.vendedor)}">${x.criado_em ? 'Trocar o link' : 'Criar link'}</button>${x.criado_em ? `<button type="button" class="perigo" data-cancelar="${esc(x.vendedor)}">Cancelar acesso</button>` : ''}</div></div>`).join('')}
     <p class="fraco pequeno" style="margin:0">Quem tem o link entra sem senha. Trocar ou cancelar bloqueia o link anterior.</p>
+    <div class="pilha"><div><b>Modo de teste</b><br><span class="fraco pequeno">Para treinar sem deixar registro: ao encerrar, tudo é apagado.</span></div>
+    <div class="acoes" style="justify-content:flex-start"><button type="button" id="b-teste">${E.teste ? 'Encerrar teste' : 'Ligar modo de teste'}</button>${ehApp ? '' : '<button type="button" id="b-instalar">Instalar como aplicativo</button>'}</div></div>
     <p class="erro" role="alert"></p><div class="acoes"><button type="button" id="sair">Sair deste aparelho</button><button type="button" data-fechar>Fechar</button></div>`, async () => {});
   $('#sair', f).onclick = sair;
+  $('#b-teste', f).onclick = () => { $('#dlg').close(); if (E.teste) encerrarTeste(); else ligarTeste(); };
+  if (!ehApp) $('#b-instalar', f).onclick = () => { $('#dlg').close(); instalar(); };
   f.onclick = async (ev) => {
     const b = ev.target.closest('[data-criar],[data-cancelar]'); if (!b) return;
     b.disabled = true;
@@ -309,7 +317,7 @@ function conferirPedido() {
     itens: itensPedido().map((i) => ({ produto_id: i.p.id, qtd: i.q, bonus: i.b })), ...(pedido.bonus.size ? { motivo_bonificacao: pedido.motivo.trim() } : {}) };
   const assinatura = JSON.stringify(corpo);
   if (pedido.assinatura !== assinatura) { pedido.assinatura = assinatura; pedido.chave = crypto.randomUUID(); }
-  janela(`<h2>Confirmar este pedido?</h2>
+  janela(`<h2>${E.teste ? 'Confirmar pedido de teste?' : 'Confirmar este pedido?'}</h2>${E.teste ? '<p class="alerta-prod">Modo de teste: este pedido será apagado depois.</p>' : ''}
     <dl><dt>Vendedor</dt><dd>${esc(pedido.vendedor)}</dd><dt>Cliente</dt><dd>${esc(pedido.cliente)}</dd><dt>Data</dt><dd>${dataBR(pedido.data)}</dd><dt>Pagamento</dt><dd>${soBonus() ? 'Bonificação' : esc(pedido.pagamento)}</dd>${pedido.bonus.size ? `<dt>Motivo da bonificação</dt><dd>${esc(pedido.motivo)}</dd>` : ''}</dl>
     <table><tbody>${itensPedido().map((i) => (i.q > i.b ? `<tr><td>${i.q - i.b} × ${esc(i.p.nome)}</td><td class="n">${reais(i.p.venda_cent * (i.q - i.b))}</td></tr>` : '') + (i.b ? `<tr><td>${i.b} × ${esc(i.p.nome)}</td><td class="n baixo">Bonificação</td></tr>` : '')).join('')}
     ${t.desc ? `<tr><td>Desconto</td><td class="n">− ${reais(t.desc)}</td></tr>` : ''}</tbody></table>
@@ -511,7 +519,7 @@ function verVenda(v) {
     ${v.observacao ? `<p class="obs"><b>Observação:</b> ${esc(v.observacao)}</p>` : ''}${v.aviso && semEstoque(v) && !v.entrega_prevista ? `<p class="alerta-prod">${esc(v.aviso)}</p>` : ''}${blocoProducao(v)}${v.solicitacao_id ? '<button type="button" id="ver-sol">Ver fotos e medidas da peça</button>' : ''}
     ${ok ? `<a class="botao claro" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(mensagemPedido(v))}">Enviar ao cliente no WhatsApp</a>` : ''}
     ${podeCancelar ? '<label class="motivo" hidden>Motivo do cancelamento <input name="motivo" maxlength="200"></label>' : ''}
-    <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${podeCancelar ? '<button class="perigo">Cancelar pedido</button>' : ''}</div>`, async (f) => {
+    <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${podeCancelar ? '<button class="perigo">Cancelar pedido</button>' : !ok && !E.vendedor ? '<button type="button" class="perigo" id="apagar">Era teste: apagar</button>' : ''}</div>`, async (f) => {
     const l = $('.motivo', f);
     if (l.hidden) { l.hidden = false; $('.perigo', f).textContent = 'Confirmar cancelamento'; setTimeout(() => f.motivo.focus()); throw new Error('As peças que saíram do estoque voltam para ele.'); }
     if (!f.motivo.value.trim()) throw new Error('Informe o motivo.');
@@ -519,6 +527,7 @@ function verVenda(v) {
     avisar(`Pedido nº ${v.id} cancelado.`); navegar();
   });
   ligarProducao(f, v);
+  if (!ok && !E.vendedor) $('#apagar', f).onclick = () => { $('#dlg').close(); apagarRegistro('vendas', v.id, 'o pedido'); };
   if (v.solicitacao_id) $('#ver-sol', f).onclick = () => { $('#dlg').close(); verSolicitacao(v.solicitacao_id); };
   if (!podeCancelar) f.onsubmit = (ev) => { ev.preventDefault(); $('#dlg').close(); };
 }
@@ -694,17 +703,15 @@ function telaMovimentos() {
 const movsFiltrados = () => { const f = $('#filtros'); return movs.filter((m) => (!f.produto.value || m.produto_id === +f.produto.value) && (!f.tipo.value || m.tipo === f.tipo.value)); };
 function mostrarMovs() {
   const l = movsFiltrados(), ent = soma(l, (m) => Math.max(m.qtd, 0)), sai = -soma(l, (m) => Math.min(m.qtd, 0));
-  $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}</p>` + kpi([['Peças que entraram', ent], ['Peças que saíram', sai], ['Diferença', ent - sai], ['Movimentos', l.length]]) +
+  $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}</p>` + kpi([['Peças que entraram', ent], ['Peças que saíram', sai], ['Entradas menos saídas', ent - sai], ['Movimentos', l.length]]) +
     `<section class="cartao">${tabela(['Data', 'Produto', 'Tipo', '#Quantidade', '#Saldo após', 'Observação'], l.map((m) => `<tr><td>${dataBR(m.data)}</td><td>${esc(m.nome)}<br><span class="fraco pequeno">Cód. ${m.codigo}</span></td><td>${TIPOS[m.tipo]}${m.venda_id ? ` <span class="fraco">nº ${m.venda_id}</span>` : ''}</td><td class="n">${m.qtd > 0 ? '+' : '−'}${Math.abs(m.qtd)}</td><td class="n">${m.saldo}</td><td>${esc(m.motivo)}</td></tr>`), 'Nenhum movimento neste período.')}</section>`;
 }
 
 // ---------- início (chamado pelo index.html depois de carregar tudo) ----------
 function iniciar() {
-  // página antiga guardada no aparelho, sem este arquivo: carrega antes de abrir
-  if (typeof telaOrcamentos === 'undefined') {
-    const s = document.createElement('script'); s.src = 'solicitacoes.js'; s.onload = iniciar; s.onerror = () => location.reload();
-    document.body.append(s); return;
-  }
+  if (typeof mostrarConvite === 'function') mostrarConvite();
+  // página antiga guardada no aparelho, sem os arquivos novos: busca a página atual
+  if (typeof telaOrcamentos === 'undefined' || typeof mostrarTeste === 'undefined') { location.replace(`${location.pathname}?v=${Date.now()}${location.hash}`); return; }
   if (!token) { sair(); return; }
   abrir().catch((e) => { if (token) { $('#app').hidden = false; $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p><button onclick="location.reload()">Tentar de novo</button>`; } });
 }

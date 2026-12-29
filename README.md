@@ -33,6 +33,10 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 - **Excluir ou data fim:** produto sem venda pode ser excluído. Com venda, só recebe data fim, que pode ser retirada depois.
 - **Movimentos:** histórico de tudo que entrou e saiu.
 
+## Testes
+
+Em **Conta > Ligar modo de teste**, tudo o que for gravado é apagado ao encerrar, e o estoque volta ao que era. Vale para todos ao mesmo tempo. Um teste feito fora desse modo pode ser apagado: cancele o pedido, abra em Vendas (Situação: Canceladas) e use **Era teste: apagar**.
+
 ## Acessos
 
 - **Jellison e Jordania** entram com a senha (`APP_SENHA`) e veem tudo.
