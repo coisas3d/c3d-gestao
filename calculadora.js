@@ -47,7 +47,8 @@ async function telaOrcar() {
   const cfg = configAtual(), tela = $('#tela');
   tela.onclick = null;
   if (!orc.vendedor) orc.vendedor = pedido.vendedor;
-  tela.innerHTML = `<div class="topo"><h1>Orçar uma peça</h1><button id="limpar">Limpar</button><button id="par">Parâmetros</button></div>
+  tela.innerHTML = `<div class="topo"><h1>Orçar</h1><button id="limpar">Limpar</button><button id="par">Parâmetros</button></div>${abas()}
+  ${orc.sol ? `<p class="alerta-calc">Calculando <b>${esc(orc.descricao)}</b>, da solicitação nº ${orc.sol.id}.</p>` : ''}
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="venda"><form id="f-orc" class="cartao pilha" novalidate>
     <label>Nome do cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(orc.cliente)}"></label>
@@ -71,7 +72,7 @@ async function telaOrcar() {
     <p class="alerta" id="alerta" role="status"></p>
     <div class="total"><span id="tot-r"></span><strong class="num" id="tot"></strong></div>
     <details id="custos" open><summary>Detalhamento de custos</summary><div id="det"></div></details>
-    <p class="erro" role="alert"></p><button class="principal" id="salvar">Salvar orçamento</button></section></div>
+    <p class="erro" role="alert"></p>${orc.sol ? '<button class="principal" id="usar-sol">Usar este preço na solicitação</button>' : '<button class="principal" id="salvar">Salvar orçamento</button>'}</section></div>
   <section class="cartao" style="margin-top:1rem"><div class="topo"><h2 style="margin:0 auto 0 0">Orçamentos</h2></div>
     <form id="filtros" class="grade"><label>Buscar <input name="busca" type="search" placeholder="Cliente, peça ou número"></label><label>Situação <select name="status"><option value="">Todos</option><option value="aberto">Abertos</option><option value="aprovado">Aprovados</option><option value="recusado">Recusados</option></select></label></form>
     <div id="res"><p class="vazio">Carregando...</p></div></section>`;
@@ -96,7 +97,13 @@ async function telaOrcar() {
   $('#combinado').oninput = (ev) => { orc.combinado = ev.target.value; mostrarPreco(); };
   $('#limpar').onclick = () => { const v = orc.vendedor; orc = orcNovo(); orc.vendedor = v; telaOrcar(); };
   $('#par').onclick = () => parametros(cfg);
-  $('#salvar').onclick = salvarOrcamento;
+  if (!orc.sol) $('#salvar').onclick = salvarOrcamento;
+  else $('#usar-sol').onclick = async (ev) => {
+    const r = calcular(orc, configAtual()), erro = $('#painel .erro');
+    if (!r.valido || !(r.preco > 0)) { erro.textContent = 'Informe o peso ou o tempo de impressão, só com números.'; return; }
+    ev.target.disabled = true;
+    try { await usarNaSolicitacao(Math.round(r.custo * 100), r.preco); } catch (e) { erro.textContent = e.message; ev.target.disabled = false; }
+  };
   $('#filtros').onsubmit = (ev) => ev.preventDefault(); $('#filtros').oninput = mostrarOrcamentos;
   $('#res').onclick = (ev) => { const b = ev.target.closest('[data-orc]'); if (b) verOrcamento(orcamentos.find((o) => o.id === +b.dataset.orc)); };
   linhasOrc(); mostrarPreco();
@@ -184,7 +191,7 @@ function verOrcamento(o) {
     o.status = f.status.value; mostrarOrcamentos(); avisar('Situação atualizada.');
   });
   $('#copiar', f).onclick = async () => { try { await navigator.clipboard.writeText(msg); avisar('Mensagem copiada.'); $('#copiar', f).textContent = 'Copiada'; } catch { $('.erro', f).textContent = 'O navegador não deixou copiar. Use o botão do WhatsApp.'; } };
-  $('#refazer', f).onclick = () => { orc = { ...orcNovo(), ...structuredClone(o.dados), entrega: '' }; $('#dlg').close(); telaOrcar(); scrollTo(0, 0); };
+  $('#refazer', f).onclick = () => { orc = { ...orcNovo(), ...structuredClone(o.dados), entrega: '', sol: undefined }; $('#dlg').close(); telaOrcar(); scrollTo(0, 0); };
   $('#produto', f).onclick = () => { $('#dlg').close(); editarProduto(null, { ...medidas(o), codigo: /^\d+$/.test(d.makerworld || '') ? d.makerworld : '', nome: o.descricao, custo_cent: o.custo_cent, venda_cent: o.unit_cent }); };
 }
 

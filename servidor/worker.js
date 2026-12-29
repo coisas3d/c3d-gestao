@@ -75,6 +75,16 @@ const TABELAS = [
   `CREATE TABLE IF NOT EXISTS esquema (id INTEGER PRIMARY KEY CHECK (id = 1), versao INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS imagens (produto_id INTEGER PRIMARY KEY, imagem TEXT NOT NULL, mini TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_itens_produto ON venda_itens (produto_id)`,
+  `CREATE TABLE IF NOT EXISTS solicitacoes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, chave TEXT NOT NULL UNIQUE, data TEXT NOT NULL, vendedor TEXT NOT NULL, cliente TEXT NOT NULL,
+    observacao TEXT, status TEXT NOT NULL DEFAULT 'nova', validade TEXT, entrega_prevista TEXT, recado TEXT, motivo TEXT, venda_id INTEGER, criado_em TEXT NOT NULL)`,
+  // produto_id vazio = peça sob medida; preenchido = produto do catálogo, no preço do dia
+  `CREATE TABLE IF NOT EXISTS solicitacao_itens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, solicitacao_id INTEGER NOT NULL, ordem INTEGER NOT NULL, produto_id INTEGER, nome TEXT NOT NULL, qtd INTEGER NOT NULL,
+    altura REAL, largura REAL, espessura REAL, cor TEXT, cor_detalhe TEXT, necessaria_em TEXT, observacao TEXT, custo_cent INTEGER, venda_cent INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS solicitacao_fotos (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, tipo TEXT NOT NULL, imagem TEXT NOT NULL, mini TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS i_sol_itens ON solicitacao_itens (solicitacao_id)`,
+  `CREATE INDEX IF NOT EXISTS i_sol_fotos ON solicitacao_fotos (item_id)`,
   `CREATE TABLE IF NOT EXISTS acessos (vendedor TEXT PRIMARY KEY, codigo_hash TEXT NOT NULL UNIQUE, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS erros_senha (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_vendas_data ON vendas (data)`,
@@ -86,11 +96,11 @@ const TABELAS = [
 const COLUNAS_NOVAS = {
   produtos: { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT', personalizado: 'INTEGER NOT NULL DEFAULT 0' },
   // etapa: vazia = pronta entrega; fila, produzindo, pronto ou entregue = encomenda
-  vendas: { motivo_bonificacao: 'TEXT', observacao: 'TEXT', aviso: 'TEXT', etapa: 'TEXT', entrega_prevista: 'TEXT' },
+  vendas: { motivo_bonificacao: 'TEXT', observacao: 'TEXT', aviso: 'TEXT', etapa: 'TEXT', entrega_prevista: 'TEXT', solicitacao_id: 'INTEGER' },
   // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
   venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 4; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 5; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
@@ -228,6 +238,10 @@ function medida(v, nome) { // em milímetros
   if (typeof v !== 'number' || !(v > 0) || v > 10000) throw new Erro(400, `${nome}: valor inválido.`);
   return v;
 }
+function foto(v, max) {
+  if (typeof v !== 'string' || v.length > max || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(v)) throw new Erro(400, 'Imagem inválida ou grande demais.');
+  return v;
+}
 // c.imagem: ausente = não mexe, null = tira a foto, { imagem, mini } = troca a foto
 function comandosImagem(env, codigo, c) {
   if (c.imagem === undefined) return [];
@@ -235,10 +249,6 @@ function comandosImagem(env, codigo, c) {
     return [env.DB.prepare('DELETE FROM imagens WHERE produto_id = (SELECT id FROM produtos WHERE codigo = ?)').bind(codigo),
       env.DB.prepare('UPDATE produtos SET imagem_em = NULL WHERE codigo = ?').bind(codigo)];
   }
-  const foto = (v, max) => {
-    if (typeof v !== 'string' || v.length > max || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(v)) throw new Erro(400, 'Imagem inválida ou grande demais.');
-    return v;
-  };
   return [env.DB.prepare(`INSERT INTO imagens (produto_id, imagem, mini) SELECT id, ?, ? FROM produtos WHERE codigo = ?
       ON CONFLICT (produto_id) DO UPDATE SET imagem = excluded.imagem, mini = excluded.mini`).bind(foto(c.imagem.imagem, 900000), foto(c.imagem.mini, 60000), codigo),
     env.DB.prepare('UPDATE produtos SET imagem_em = ? WHERE codigo = ?').bind(agora(), codigo)];
@@ -248,21 +258,27 @@ const falhou = (e, trecho) => String(e && e.message).includes(trecho);
 
 // ---------- produtos ----------
 async function inicio(env) {
-  const [p, c, g] = await env.DB.batch([
+  const [p, c, g, s] = await env.DB.batch([
     env.DB.prepare(`SELECT p.*, EXISTS (SELECT 1 FROM venda_itens i WHERE i.produto_id = p.id) AS tem_venda,
       (SELECT COALESCE(SUM(i.a_produzir), 0) FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE i.produto_id = p.id AND v.status = 'ok') AS encomendadas
       FROM produtos p ORDER BY nome COLLATE NOCASE`),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas GROUP BY cliente ORDER BY u DESC LIMIT 300'),
     env.DB.prepare('SELECT dados FROM config WHERE id = 1'),
+    contarAvisos(env, null),
   ]);
-  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null };
+  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null, avisos: s.results[0].n };
 }
+// gestão: solicitações para analisar; vendedor: orçamentos dele que ficaram prontos
+const contarAvisos = (env, vendedor) => (vendedor
+  ? env.DB.prepare("SELECT COUNT(*) AS n FROM solicitacoes WHERE status = 'respondida' AND vendedor = ?").bind(vendedor)
+  : env.DB.prepare("SELECT COUNT(*) AS n FROM solicitacoes WHERE status = 'nova'"));
 async function inicioVendedor(env, vendedor) { // sem custos, parâmetros nem clientes dos outros
-  const [p, c] = await env.DB.batch([
+  const [p, c, s] = await env.DB.batch([
     env.DB.prepare('SELECT id, codigo, nome, venda_cent, estoque, minimo, ativo, altura, largura, espessura, data_fim, imagem_em, personalizado FROM produtos ORDER BY nome COLLATE NOCASE'),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas WHERE vendedor = ? GROUP BY cliente ORDER BY u DESC LIMIT 300').bind(vendedor),
+    contarAvisos(env, vendedor),
   ]);
-  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: [vendedor], pagamentos: PAGAMENTOS, vendedor };
+  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: [vendedor], pagamentos: PAGAMENTOS, vendedor, avisos: s.results[0].n };
 }
 async function criarProduto(env, c) {
   const d = dadosProduto(c);
@@ -355,7 +371,8 @@ async function vendaPorChave(env, chave) {
   const v = await env.DB.prepare('SELECT id, total_cent, etapa FROM vendas WHERE chave = ?').bind(chave).first();
   return v && { ok: true, id: v.id, total_cent: v.total_cent, etapa: v.etapa };
 }
-async function criarVenda(env, c, gestor) {
+// ext: dados de uma solicitação aprovada { linhas, id, entrega }
+async function criarVenda(env, c, gestor, ext = null) {
   const chave = texto(c.chave, 'chave', 64);
   const repetida = await vendaPorChave(env, chave); // reenvio por queda de internet
   if (repetida) return repetida;
@@ -364,7 +381,7 @@ async function criarVenda(env, c, gestor) {
   const cliente = texto(c.cliente, 'nome do cliente', 120);
   const data = dataValida(c.data);
   const observacao = texto(c.observacao, 'Observação', 1000, false);
-  if (!Array.isArray(c.itens) || !c.itens.length || c.itens.length > 40) throw new Erro(400, 'Adicione de 1 a 40 produtos ao pedido.');
+  if (!Array.isArray(c.itens) || (!c.itens.length && !ext?.linhas.length) || c.itens.length > 40) throw new Erro(400, 'Adicione de 1 a 40 produtos ao pedido.');
 
   // qtd é o total de peças; bonus é quantas delas saem de graça
   const itens = new Map();
@@ -373,13 +390,13 @@ async function criarVenda(env, c, gestor) {
     const qtd = inteiro(i.qtd, 'Quantidade', 1, 100000);
     itens.set(id, { qtd: a.qtd + qtd, bonus: a.bonus + inteiro(i.bonus ?? 0, 'Quantidade bonificada', 0, qtd) });
   }
-  const todos = [...itens.values()], temBonus = todos.some((i) => i.bonus), tudoBonus = todos.every((i) => i.bonus === i.qtd);
+  const todos = [...itens.values()], temBonus = todos.some((i) => i.bonus), tudoBonus = !ext && todos.every((i) => i.bonus === i.qtd);
   if (temBonus && !gestor) throw new Erro(403, 'Só a gestão pode bonificar produtos.');
   const motivo = temBonus ? texto(c.motivo_bonificacao, 'motivo da bonificação', 200) : null;
   const pagamento = tudoBonus ? 'Bonificação' : escolha(c.pagamento, PAGAMENTOS, 'forma de pagamento');
 
   const ids = [...itens.keys()];
-  const { results } = await env.DB.prepare(`SELECT * FROM produtos WHERE (data_fim IS NULL OR data_fim > ?) AND id IN (${ids.map(() => '?').join(',')})`).bind(data, ...ids).all();
+  const { results } = !ids.length ? { results: [] } : await env.DB.prepare(`SELECT * FROM produtos WHERE (data_fim IS NULL OR data_fim > ?) AND id IN (${ids.map(() => '?').join(',')})`).bind(data, ...ids).all();
   if (results.length !== ids.length) throw new Erro(409, 'Um dos produtos não está mais disponível. Atualize a tela.');
 
   let subtotal = 0, custo = 0, produzir = 0;
@@ -396,6 +413,10 @@ async function criarVenda(env, c, gestor) {
     if (pagas) linhas.push({ ...base, ...a, q: pagas, venda: p.venda_cent, bonus: 0, depois: b.s });
     if (bonus) linhas.push({ ...base, ...b, q: bonus, venda: 0, bonus: 1, depois: 0 });
   }
+  for (const l of ext?.linhas || []) { // sob medida: sem produto no estoque, sempre para produzir
+    subtotal += l.venda * l.q; custo += l.custo * l.q; produzir += l.q;
+    linhas.push({ id: 0, codigo: 0, nome: l.nome, custo: l.custo, tabela: l.venda, pers: 1, s: 0, falta: l.q, q: l.q, venda: l.venda, bonus: 0, depois: 0 });
+  }
   // A tela informa quantas peças vão para a produção; se não bater, o estoque mudou e a pessoa precisa conferir.
   if (produzir !== (c.a_produzir ?? 0)) throw new Erro(409, 'O estoque mudou agora há pouco. Confira o pedido e confirme de novo.');
   const desconto = inteiro(c.desconto_cent ?? 0, 'Desconto', 0, subtotal);
@@ -405,8 +426,8 @@ async function criarVenda(env, c, gestor) {
   const t = agora(), j = JSON.stringify(linhas), x = (k) => `json_extract(j.value, '$.${k}')`;
   // Poucos comandos, qualquer que seja o número de itens: o plano gratuito limita as consultas por acesso.
   const cmds = [
-    env.DB.prepare(`INSERT INTO vendas (chave, vendedor, cliente, data, pagamento, subtotal_cent, desconto_cent, total_cent, custo_cent, motivo_bonificacao, observacao, aviso, etapa, criado_em)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(chave, vendedor, cliente, data, pagamento, subtotal, desconto, total, custo, motivo, observacao, produzir ? AVISO_PRODUCAO : null, produzir ? 'fila' : null, t),
+    env.DB.prepare(`INSERT INTO vendas (chave, vendedor, cliente, data, pagamento, subtotal_cent, desconto_cent, total_cent, custo_cent, motivo_bonificacao, observacao, aviso, etapa, entrega_prevista, solicitacao_id, criado_em)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(chave, vendedor, cliente, data, pagamento, subtotal, desconto, total, custo, motivo, observacao, produzir ? AVISO_PRODUCAO : null, produzir ? 'fila' : null, ext?.entrega || null, ext?.id || null, t),
     env.DB.prepare(`UPDATE produtos SET estoque = estoque - (SELECT SUM(${x('s')}) FROM json_each(?) j WHERE ${x('id')} = produtos.id)
       WHERE id IN (SELECT ${x('id')} FROM json_each(?) j)`).bind(j, j),
     env.DB.prepare(`INSERT INTO venda_itens (venda_id, produto_id, codigo, nome, qtd, venda_cent, custo_cent, bonificado, tabela_cent, a_produzir, personalizado)
@@ -418,6 +439,7 @@ async function criarVenda(env, c, gestor) {
       FROM json_each(?) j JOIN produtos p ON p.id = ${x('id')} JOIN vendas v ON v.chave = ? WHERE ${x('s')} > 0 ORDER BY j.key`)
       .bind(`${cliente}: ${motivo}`, cliente, data, t, j, chave),
   ];
+  if (ext) cmds.push(env.DB.prepare("UPDATE solicitacoes SET status = 'convertida', venda_id = (SELECT id FROM vendas WHERE chave = ?) WHERE id = ?").bind(chave, ext.id));
   // O batch é uma transação: ou grava tudo, ou nada.
   try { await env.DB.batch(cmds); } catch (e) {
     if (falhou(e, 'CHECK')) throw new Erro(409, 'O estoque mudou agora há pouco e não é mais suficiente. Confira o pedido.');
@@ -502,6 +524,115 @@ async function mudarProducao(env, id, c) {
   return { ok: true };
 }
 
+// ---------- solicitações de orçamento (peças sob medida) ----------
+async function criarSolicitacao(env, c) {
+  const chave = texto(c.chave, 'chave', 64);
+  const jaFoi = () => env.DB.prepare('SELECT id FROM solicitacoes WHERE chave = ?').bind(chave).first();
+  if (await jaFoi()) return { ok: true, ...(await jaFoi()) };
+  const vendedor = escolha(c.vendedor, VENDEDORES, 'vendedor');
+  const pecas = Array.isArray(c.pecas) ? c.pecas : [], catalogo = Array.isArray(c.catalogo) ? c.catalogo : [];
+  if (!pecas.length || pecas.length > 5) throw new Erro(400, 'Inclua de 1 a 5 peças sob medida.');
+  if (catalogo.length > 10) throw new Erro(400, 'Inclua no máximo 10 produtos do catálogo.');
+  const item = env.DB.prepare(`INSERT INTO solicitacao_itens (solicitacao_id, ordem, produto_id, nome, qtd, altura, largura, espessura, cor, cor_detalhe, necessaria_em, observacao)
+    SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM solicitacoes WHERE chave = ?`);
+  const cmds = [env.DB.prepare('INSERT INTO solicitacoes (chave, data, vendedor, cliente, observacao, criado_em) VALUES (?,?,?,?,?,?)')
+    .bind(chave, dataValida(c.data), vendedor, texto(c.cliente, 'nome do cliente', 120), texto(c.observacao, 'Observação', 1000, false), agora())];
+  pecas.forEach((p, k) => {
+    const m = [medida(p.altura, 'Altura'), medida(p.largura, 'Largura'), medida(p.espessura, 'Profundidade')];
+    if (!m.some(Boolean)) throw new Erro(400, 'Informe pelo menos uma medida aproximada de cada peça.');
+    cmds.push(item.bind(k, null, texto(p.nome, 'nome da peça', 120), inteiro(p.qtd, 'Quantidade', 1, 10000), ...m,
+      escolha(p.cor, ['multicor', 'monocromatica'], 'cor da peça'), texto(p.cor_detalhe, 'Detalhe da cor', 120, false), dataValida(p.necessaria_em), texto(p.observacao, 'Observação da peça', 1000, false), chave));
+    const fotos = Array.isArray(p.fotos) ? p.fotos : [];
+    if (fotos.length > 3) throw new Erro(400, 'Envie no máximo 3 fotos por peça.');
+    for (const f of fotos) {
+      cmds.push(env.DB.prepare(`INSERT INTO solicitacao_fotos (item_id, tipo, imagem, mini)
+        SELECT i.id, 'referencia', ?, ? FROM solicitacao_itens i JOIN solicitacoes s ON s.id = i.solicitacao_id WHERE s.chave = ? AND i.ordem = ?`).bind(foto(f?.imagem, 900000), foto(f?.mini, 60000), chave, k));
+    }
+  });
+  catalogo.forEach((p, k) => cmds.push(env.DB.prepare(`INSERT INTO solicitacao_itens (solicitacao_id, ordem, produto_id, nome, qtd)
+    SELECT s.id, ?, p.id, p.nome, ? FROM solicitacoes s JOIN produtos p ON p.id = ? WHERE s.chave = ?`).bind(100 + k, inteiro(p.qtd, 'Quantidade', 1, 10000), inteiro(p.produto_id, 'Produto', 1), chave)));
+  try { await env.DB.batch(cmds); } catch (e) { if (!falhou(e, 'UNIQUE')) throw e; }
+  return { ok: true, ...(await jaFoi()) };
+}
+// id: uma só; sem id: as últimas 200 e todas as que ainda estão em aberto
+async function listarSolicitacoes(env, vendedor = null, id = null) {
+  const onde = `(? IS NULL OR s.id = ?) AND (? IS NULL OR s.vendedor = ?) AND (s.status IN ('nova', 'respondida') OR s.id = ? OR s.id > (SELECT COALESCE(MAX(id), 0) - 200 FROM solicitacoes))`;
+  const b = [id, id, vendedor, vendedor, id];
+  const [s, i, f] = await env.DB.batch([
+    env.DB.prepare(`SELECT s.* FROM solicitacoes s WHERE ${onde} ORDER BY s.id DESC`).bind(...b),
+    env.DB.prepare(`SELECT i.*, p.venda_cent AS preco_catalogo, p.custo_cent AS custo_catalogo FROM solicitacao_itens i JOIN solicitacoes s ON s.id = i.solicitacao_id LEFT JOIN produtos p ON p.id = i.produto_id WHERE ${onde} ORDER BY i.ordem`).bind(...b),
+    env.DB.prepare(`SELECT f.id, f.item_id, f.tipo, f.mini FROM solicitacao_fotos f JOIN solicitacao_itens i ON i.id = f.item_id JOIN solicitacoes s ON s.id = i.solicitacao_id WHERE ${onde} ORDER BY f.id`).bind(...b),
+  ]);
+  const itens = new Map(), sols = new Map(s.results.map((x) => { delete x.chave; x.itens = []; return [x.id, x]; }));
+  for (const x of i.results) {
+    const dona = sols.get(x.solicitacao_id);
+    if (x.produto_id) { x.venda_cent = x.preco_catalogo; x.custo_cent = x.custo_catalogo; }
+    delete x.preco_catalogo; delete x.custo_catalogo;
+    if (vendedor) { delete x.custo_cent; if (dona.status === 'nova' && !x.produto_id) x.venda_cent = null; } // rascunho de preço é só da gestão
+    x.fotos = []; itens.set(x.id, x); dona.itens.push(x);
+  }
+  for (const x of f.results) {
+    const it = itens.get(x.item_id);
+    if (!(vendedor && x.tipo === 'estimada' && sols.get(it.solicitacao_id).status === 'nova')) it.fotos.push(x);
+  }
+  return s.results;
+}
+async function umaSolicitacao(env, id, vendedor) {
+  const [s] = await listarSolicitacoes(env, vendedor, id);
+  if (!s) throw new Erro(404, 'Solicitação não encontrada.');
+  return s;
+}
+// pronto: false guarda um rascunho (a solicitação volta para análise)
+async function responderSolicitacao(env, id, c) {
+  const s = await umaSolicitacao(env, id, null);
+  if (!['nova', 'respondida'].includes(s.status)) throw new Erro(409, 'Esta solicitação já foi encerrada ou virou pedido.');
+  const cmds = [], pecas = new Map(s.itens.filter((i) => !i.produto_id).map((i) => [i.id, i]));
+  if (!Array.isArray(c.itens) || c.itens.length > 5) throw new Erro(400, 'Dados inválidos.');
+  for (const n of c.itens) {
+    const i = pecas.get(n.id);
+    if (!i) throw new Erro(400, 'Peça não encontrada nesta solicitação.');
+    const v = (k, f) => { if (n[k] !== undefined) i[k] = n[k] === null ? null : f(n[k]); };
+    v('custo_cent', (x) => inteiro(x, 'Custo', 0)); v('venda_cent', (x) => inteiro(x, 'Preço', 0));
+    v('altura', (x) => medida(x, 'Altura')); v('largura', (x) => medida(x, 'Largura')); v('espessura', (x) => medida(x, 'Profundidade'));
+    cmds.push(env.DB.prepare('UPDATE solicitacao_itens SET custo_cent = ?, venda_cent = ?, altura = ?, largura = ?, espessura = ? WHERE id = ?').bind(i.custo_cent, i.venda_cent, i.altura, i.largura, i.espessura, i.id));
+    if (n.imagem !== undefined) cmds.push(env.DB.prepare("DELETE FROM solicitacao_fotos WHERE item_id = ? AND tipo = 'estimada'").bind(i.id));
+    if (n.imagem) cmds.push(env.DB.prepare("INSERT INTO solicitacao_fotos (item_id, tipo, imagem, mini) VALUES (?, 'estimada', ?, ?)").bind(i.id, foto(n.imagem.imagem, 900000), foto(n.imagem.mini, 60000)));
+  }
+  const validade = c.validade === undefined ? s.validade : c.validade && dataValida(c.validade);
+  const entrega = c.entrega_prevista === undefined ? s.entrega_prevista : c.entrega_prevista && dataValida(c.entrega_prevista);
+  const recado = c.recado === undefined ? s.recado : texto(c.recado, 'Recado', 1000, false);
+  if (c.pronto) {
+    for (const i of pecas.values()) if (!i.venda_cent || i.custo_cent === null) throw new Erro(400, `Preencha o custo e o preço de "${i.nome}".`);
+    if (!validade) throw new Erro(400, 'Informe até quando o orçamento vale.');
+  }
+  cmds.push(env.DB.prepare("UPDATE solicitacoes SET status = ?, validade = ?, entrega_prevista = ?, recado = ? WHERE id = ? AND status IN ('nova', 'respondida')").bind(c.pronto ? 'respondida' : 'nova', validade || null, entrega || null, recado || null, id));
+  await env.DB.batch(cmds);
+  return { ok: true };
+}
+async function converterSolicitacao(env, id, c, quem) {
+  const s = await umaSolicitacao(env, id, null), chave = `solicitacao-${id}`;
+  if (!quem.gestor && s.vendedor !== quem.vendedor) throw new Erro(404, 'Solicitação não encontrada.');
+  if (s.status === 'convertida') { const v = await vendaPorChave(env, chave); if (v) return v; }
+  if (s.status !== 'respondida') throw new Erro(409, 'Este orçamento ainda não está pronto ou já foi encerrado.');
+  if (s.validade < dataValida(c.data)) throw new Erro(409, 'A validade deste orçamento passou. Peça ao Jellison para atualizar.');
+  return criarVenda(env, {
+    chave, vendedor: s.vendedor, cliente: s.cliente, data: c.data, pagamento: c.pagamento, observacao: c.observacao, total_cent: c.total_cent, a_produzir: c.a_produzir,
+    itens: s.itens.filter((i) => i.produto_id).map((i) => ({ produto_id: i.produto_id, qtd: i.qtd })),
+  }, quem.gestor, { id, entrega: s.entrega_prevista, linhas: s.itens.filter((i) => !i.produto_id).map((i) => ({ nome: i.nome, q: i.qtd, venda: i.venda_cent, custo: i.custo_cent })) });
+}
+async function encerrarSolicitacao(env, id, c, vendedor) {
+  const r = await env.DB.prepare("UPDATE solicitacoes SET status = 'encerrada', motivo = ? WHERE id = ? AND status IN ('nova', 'respondida') AND (? IS NULL OR vendedor = ?)")
+    .bind(texto(c.motivo, 'motivo', 200), id, vendedor, vendedor).run();
+  if (!r.meta.changes) throw new Erro(409, 'Esta solicitação já foi encerrada ou virou pedido.');
+  return { ok: true };
+}
+async function verFotoSolicitacao(env, id, vendedor) {
+  const r = await env.DB.prepare(`SELECT f.imagem FROM solicitacao_fotos f JOIN solicitacao_itens i ON i.id = f.item_id JOIN solicitacoes s ON s.id = i.solicitacao_id
+    WHERE f.id = ? AND (? IS NULL OR (s.vendedor = ? AND NOT (f.tipo = 'estimada' AND s.status = 'nova')))`).bind(id, vendedor, vendedor).first();
+  if (!r) throw new Erro(404, 'Foto não encontrada.');
+  return r;
+}
+
 // ---------- calculadora e orçamentos ----------
 function numero(v, nome, min, max) {
   if (typeof v !== 'number' || !isFinite(v) || v < min || v > max) throw new Erro(400, `${nome}: valor inválido.`);
@@ -567,6 +698,14 @@ async function rotear(req, env) {
   let m;
   if (rota === 'GET /minis') return listarMinis(env);
   if ((m = /^GET \/produtos\/(\d+)\/imagem$/.exec(rota))) return verImagem(env, +m[1]);
+  const dono = quem.gestor ? null : quem.vendedor; // o acesso por link só alcança o que é dele
+  if (rota === 'GET /avisos') return { avisos: (await contarAvisos(env, dono).first()).n };
+  if (rota === 'GET /solicitacoes') return { solicitacoes: await listarSolicitacoes(env, dono) };
+  if (rota === 'POST /solicitacoes') return criarSolicitacao(env, dono ? { ...corpo, vendedor: dono } : corpo);
+  if ((m = /^GET \/solicitacoes\/(\d+)$/.exec(rota))) return umaSolicitacao(env, +m[1], dono);
+  if ((m = /^POST \/solicitacoes\/(\d+)\/converter$/.exec(rota))) return converterSolicitacao(env, +m[1], corpo, quem);
+  if ((m = /^POST \/solicitacoes\/(\d+)\/encerrar$/.exec(rota))) return encerrarSolicitacao(env, +m[1], corpo, dono);
+  if ((m = /^GET \/fotos\/(\d+)$/.exec(rota))) return verFotoSolicitacao(env, +m[1], dono);
   if (!quem.gestor) {
     if (rota === 'GET /inicio') return inicioVendedor(env, quem.vendedor);
     if (rota === 'GET /vendas') return listarVendas(env, url.searchParams, quem.vendedor);
@@ -589,6 +728,7 @@ async function rotear(req, env) {
   if (rota === 'GET /producao') return listarProducao(env);
   if ((m = /^PUT \/vendas\/(\d+)\/producao$/.exec(rota))) return mudarProducao(env, +m[1], corpo);
   if ((m = /^POST \/vendas\/(\d+)\/cancelar$/.exec(rota))) return cancelarVenda(env, +m[1], corpo);
+  if ((m = /^PUT \/solicitacoes\/(\d+)\/resposta$/.exec(rota))) return responderSolicitacao(env, +m[1], corpo);
   if (rota === 'PUT /config') return salvarConfig(env, corpo);
   if (rota === 'GET /orcamentos') return listarOrcamentos(env);
   if (rota === 'POST /orcamentos') return criarOrcamento(env, corpo);

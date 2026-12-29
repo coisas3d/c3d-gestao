@@ -55,6 +55,7 @@ let relogio;
 function avisar(t) { $('#aviso').textContent = t; clearTimeout(relogio); relogio = setTimeout(() => { $('#aviso').textContent = ''; }, 5000); }
 async function recarregar() {
   E = await api('GET', '/inicio');
+  mostrarAvisos(E.avisos);
   // busca as miniaturas só quando alguma foto é nova ou mudou
   if (E.produtos.some((p) => p.imagem_em && minis.get(p.id)?.em !== p.imagem_em)) {
     try { minis = new Map((await api('GET', '/minis')).minis.map((m) => [m.produto_id, { em: m.imagem_em, src: m.mini }])); } catch (e) { if (!token) throw e; }
@@ -94,7 +95,7 @@ function linkInvalido() {
 $('#conta').onclick = async () => {
   let lista;
   try { lista = (await api('GET', '/acessos')).acessos; } catch (e) { avisar(e.message); return; }
-  const f = janela(`<h2>Acessos</h2>${lista.map((x) => `<div class="pilha"><div><b>${esc(x.vendedor)}</b><br><span class="fraco pequeno">${x.criado_em ? `Link criado em ${new Date(x.criado_em).toLocaleDateString('pt-BR')}` : 'Ainda sem link'}. Vende, vê as próprias vendas e consulta o estoque.</span></div>
+  const f = janela(`<h2>Acessos</h2>${lista.map((x) => `<div class="pilha"><div><b>${esc(x.vendedor)}</b><br><span class="fraco pequeno">${x.criado_em ? `Link criado em ${new Date(x.criado_em).toLocaleDateString('pt-BR')}` : 'Ainda sem link'}. Vende, pede orçamento, vê as próprias vendas e consulta o estoque.</span></div>
     <div class="acoes" style="justify-content:flex-start"><button type="button" data-criar="${esc(x.vendedor)}">${x.criado_em ? 'Trocar o link' : 'Criar link'}</button>${x.criado_em ? `<button type="button" class="perigo" data-cancelar="${esc(x.vendedor)}">Cancelar acesso</button>` : ''}</div></div>`).join('')}
     <p class="fraco pequeno" style="margin:0">Quem tem o link entra sem senha. Trocar ou cancelar bloqueia o link anterior.</p>
     <p class="erro" role="alert"></p><div class="acoes"><button type="button" id="sair">Sair deste aparelho</button><button type="button" data-fechar>Fechar</button></div>`, async () => {});
@@ -133,12 +134,12 @@ async function abrir() {
   await navegar();
 }
 let telaLink = 'vender';
-const TELAS = { vender: telaVender, orcar: () => telaOrcar(), vendas: telaVendas, estoque: telaEstoque, movimentos: telaMovimentos };
+const TELAS = { vender: telaVender, orcar: () => telaOrcamentos(), vendas: telaVendas, estoque: telaEstoque, movimentos: telaMovimentos };
 if (porLink) {
   // a navegação não mexe no endereço, que guarda o código do link
-  for (const k of ['orcar', 'estoque', 'movimentos']) delete TELAS[k];
+  for (const k of ['estoque', 'movimentos']) delete TELAS[k];
   TELAS.consulta = telaConsulta;
-  $('nav').innerHTML = '<a href="#vender">Vender</a><a href="#vendas">Vendas</a><a href="#consulta">Estoque</a>';
+  $('nav').innerHTML = '<a href="#vender">Vender</a><a href="#orcar">Orçar</a><a href="#vendas">Vendas</a><a href="#consulta">Estoque</a>';
   $('#conta').hidden = true;
   $('nav').onclick = (ev) => { const l = ev.target.closest('a'); if (l) { ev.preventDefault(); telaLink = l.hash.slice(1); navegar(); } };
 }
@@ -405,7 +406,7 @@ function telaVendas() {
   $('#imprimir').onclick = () => print();
   $('#csv').onclick = () => baixarCSV(`vendas_${periodo.de}_a_${periodo.ate}.csv`, [
     ['Pedido', 'Data', 'Vendedor', 'Cliente', 'Pagamento', 'Situação', 'Código', 'Produto', 'Quantidade', 'Preço unitário', 'Desconto', 'Total líquido', ...(E.vendedor ? [] : ['Custo', 'Lucro']), 'Bonificação', 'Preço normal', 'Motivo da bonificação', 'Etapa', 'Falta produzir', 'Entrega prevista', 'Observação'],
-    ...linhasFiltradas().map(({ v, i, liq }) => [v.id, dataBR(v.data), v.vendedor, v.cliente, v.pagamento, v.status === 'ok' ? 'Confirmada' : 'Cancelada', i.codigo, i.nome, i.qtd,
+    ...linhasFiltradas().map(({ v, i, liq }) => [v.id, dataBR(v.data), v.vendedor, v.cliente, v.pagamento, v.status === 'ok' ? 'Confirmada' : 'Cancelada', i.codigo || 'Sob medida', i.nome, i.qtd,
       decimal(i.venda_cent), decimal(i.venda_cent * i.qtd - liq), decimal(liq), ...(E.vendedor ? [] : [decimal(i.custo_cent * i.qtd), decimal(liq - i.custo_cent * i.qtd)]), i.bonificado ? 'Sim' : 'Não', decimal(cheio(i)), i.bonificado ? v.motivo_bonificacao : '', ETAPAS[v.etapa] || 'Pronta entrega', i.a_produzir, v.entrega_prevista ? dataBR(v.entrega_prevista) : '', v.observacao || ''])]);
   $('#tela').onclick = (ev) => { const b = ev.target.closest('[data-venda]'); if (b) verVenda([...vendas, ...producao].find((v) => v.id === +b.dataset.venda)); };
   const caixa = $('#prod');
@@ -453,7 +454,7 @@ function mostrarVendas() {
     (L.length ? kpi([['Total vendido', reais(fat)], ...(E.vendedor ? [] : [['Lucro', reais(fat - custo)], ['Margem de lucro', pct((fat - custo) / fat)]]), ['Pedidos', new Set(L.map((l) => l.v.id)).size], ['Valor médio por pedido', reais(pagos.size ? Math.round(fat / pagos.size) : 0)], ['Itens vendidos', soma(L, (l) => (l.i.bonificado ? 0 : l.i.qtd))],
       ...(B.length ? [['Itens bonificados', soma(B, (l) => l.i.qtd)], ...(E.vendedor ? [] : [['Custo das bonificações', reais(soma(B, (l) => l.i.custo_cent * l.i.qtd))]])] : [])]) +
     (E.vendedor ? dela() : '') + `<section class="cartao">${grafico(L)}</section><div class="duas">
-     ${grupo('Por produto', 'Produto', agrupar(L, (l) => l.i.produto_id, (l) => l.i.nome))}${E.vendedor ? '' : grupo('Por vendedor', 'Vendedor', agrupar(L, (l) => l.v.vendedor, (l) => l.v.vendedor))}
+     ${grupo('Por produto', 'Produto', agrupar(L, (l) => l.i.produto_id || l.i.nome, (l) => l.i.nome))}${E.vendedor ? '' : grupo('Por vendedor', 'Vendedor', agrupar(L, (l) => l.v.vendedor, (l) => l.v.vendedor))}
      ${grupo('Por forma de pagamento', 'Pagamento', agrupar(L, (l) => l.v.pagamento, (l) => l.v.pagamento))}${grupo('Clientes que mais compraram', 'Cliente', agrupar(L, (l) => semAcento(l.v.cliente), (l) => l.v.cliente).slice(0, 10))}</div>` : '') +
     (B.length && !E.vendedor ? `<section class="cartao" style="margin-bottom:1rem"><h2>Bonificações</h2><p class="fraco pequeno" style="margin:-.4rem 0 .6rem">O custo delas já está descontado do lucro. Pelo preço normal, valeriam ${reais(soma(B, (l) => cheio(l.i) * l.i.qtd))}.</p>
       ${tabela(['Data', 'Pedido', 'Quem recebeu', 'Produto', '#Qtd.', '#Custo', '#Preço normal', 'Motivo', 'Vendedor'], B.map(({ v, i }) => `<tr><td>${dataBR(v.data)}</td><td>${v.id}</td><td>${esc(v.cliente)}</td><td>${esc(i.nome)}</td><td class="n">${i.qtd}</td><td class="n">${reais(i.custo_cent * i.qtd)}</td><td class="n">${reais(cheio(i) * i.qtd)}</td><td>${esc(v.motivo_bonificacao)}</td><td>${esc(v.vendedor)}</td></tr>`), '')}</section>` : '') +
@@ -507,7 +508,7 @@ function verVenda(v) {
     ${v.motivo_bonificacao ? `<dt>Motivo da bonificação</dt><dd>${esc(v.motivo_bonificacao)}</dd>` : ''}${ok ? '' : `<dt>Cancelado porque</dt><dd>${esc(v.motivo_cancelamento)}</dd>`}</dl>
     <table><tbody>${v.itens.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}${i.a_produzir && ok ? `<br><span class="zero pequeno">${i.a_produzir} para produzir</span>` : ''}</td>${i.bonificado ? '<td class="n baixo">Bonificação</td>' : `<td class="n">${reais(i.venda_cent * i.qtd)}</td>`}</tr>`).join('')}${v.desconto_cent ? `<tr><td>Desconto</td><td class="n">− ${reais(v.desconto_cent)}</td></tr>` : ''}</tbody></table>
     <div class="total"><span>Total</span><strong class="num">${reais(v.total_cent)}</strong></div>
-    ${v.observacao ? `<p class="obs"><b>Observação:</b> ${esc(v.observacao)}</p>` : ''}${v.aviso && semEstoque(v) && !v.entrega_prevista ? `<p class="alerta-prod">${esc(v.aviso)}</p>` : ''}${blocoProducao(v)}
+    ${v.observacao ? `<p class="obs"><b>Observação:</b> ${esc(v.observacao)}</p>` : ''}${v.aviso && semEstoque(v) && !v.entrega_prevista ? `<p class="alerta-prod">${esc(v.aviso)}</p>` : ''}${blocoProducao(v)}${v.solicitacao_id ? '<button type="button" id="ver-sol">Ver fotos e medidas da peça</button>' : ''}
     ${ok ? `<a class="botao claro" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(mensagemPedido(v))}">Enviar ao cliente no WhatsApp</a>` : ''}
     ${podeCancelar ? '<label class="motivo" hidden>Motivo do cancelamento <input name="motivo" maxlength="200"></label>' : ''}
     <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${podeCancelar ? '<button class="perigo">Cancelar pedido</button>' : ''}</div>`, async (f) => {
@@ -518,6 +519,7 @@ function verVenda(v) {
     avisar(`Pedido nº ${v.id} cancelado.`); navegar();
   });
   ligarProducao(f, v);
+  if (v.solicitacao_id) $('#ver-sol', f).onclick = () => { $('#dlg').close(); verSolicitacao(v.solicitacao_id); };
   if (!podeCancelar) f.onsubmit = (ev) => { ev.preventDefault(); $('#dlg').close(); };
 }
 
@@ -698,6 +700,11 @@ function mostrarMovs() {
 
 // ---------- início (chamado pelo index.html depois de carregar tudo) ----------
 function iniciar() {
+  // página antiga guardada no aparelho, sem este arquivo: carrega antes de abrir
+  if (typeof telaOrcamentos === 'undefined') {
+    const s = document.createElement('script'); s.src = 'solicitacoes.js'; s.onload = iniciar; s.onerror = () => location.reload();
+    document.body.append(s); return;
+  }
   if (!token) { sair(); return; }
   abrir().catch((e) => { if (token) { $('#app').hidden = false; $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p><button onclick="location.reload()">Tentar de novo</button>`; } });
 }

@@ -27,6 +27,7 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 - **Encomendas:** produto personalizado, ou sem saldo, entra na fila de produção. O andamento e a data de entrega ficam em Vendas, abrindo o pedido.
 - **Bonificar:** na tela Vender, marca peças que saem de graça, com motivo. Só no acesso com senha. O controle fica em Vendas.
 - **Orçar:** calcula o preço da peça, gera a mensagem para o cliente e guarda os orçamentos. Os custos ficam em Parâmetros, no banco, e não neste repositório.
+- **Peças sob medida (em Orçar):** o vendedor solicita com fotos e medidas, a gestão responde com custo, preço e imagem, e o vendedor transforma em pedido de produção.
 - **Vendas:** relatórios com filtros, e cancelamento de pedido (os itens voltam para o estoque).
 - **Estoque:** cadastro, entradas, saídas, contagem e importação de CSV.
 - **Excluir ou data fim:** produto sem venda pode ser excluído. Com venda, só recebe data fim, que pode ser retirada depois.
@@ -35,7 +36,9 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 ## Acessos
 
 - **Jellison e Jordania** entram com a senha (`APP_SENHA`) e veem tudo.
-- **Teresinha** entra por um link pessoal, sem senha, e só vê Vender, as próprias vendas (sem custo nem lucro) e a consulta de estoque. O link é criado, trocado ou cancelado em **Conta**.
+- **Teresinha** entra por um link pessoal, sem senha, e só vê Vender, Orçar (peças sob medida dela), as próprias vendas (sem custo nem lucro) e a consulta de estoque. O link é criado, trocado ou cancelado em **Conta**.
 
 Trocar a `APP_SENHA` desconecta os aparelhos da gestão. O link da Teresinha continua valendo.
 Para mudar vendedores ou formas de pagamento, edite as listas do começo de `servidor/worker.js` e publique o Worker de novo.
+
+Ao publicar uma mudança nos arquivos do site, aumente o número `?v=` em `index.html`, para os aparelhos buscarem a versão nova.

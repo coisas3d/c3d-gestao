@@ -3,7 +3,7 @@
 html{scroll-padding-top:80px}
 [hidden]{display:none!important}
 /* acesso por link: tudo maior */
-html.simples{font-size:118%}html.simples body{font-size:1rem}html.simples nav{justify-content:flex-start}html.simples nav a{font-size:1.1rem;padding:.7rem 1.1rem}html.simples #filtros:not(.tudo) #mais~*,html.simples #filtros:not(.tudo):has(#mais) label:not(:first-child){display:none}html.simples #filtros:has(#mais){grid-template-columns:1fr}html.simples .pequeno{font-size:.95rem}html.simples .qtd button{width:52px;min-height:52px}
+html.simples{font-size:118%}html.simples body{font-size:1rem}html.simples nav{justify-content:space-between;max-width:560px}html.simples nav a{font-size:1rem;padding:.7rem .35rem;white-space:nowrap}html.simples #filtros:not(.tudo) #mais~*,html.simples #filtros:not(.tudo):has(#mais) label:not(:first-child){display:none}html.simples #filtros:has(#mais){grid-template-columns:1fr}html.simples .pequeno{font-size:.95rem}html.simples .qtd button{width:52px;min-height:52px}
 body{margin:0;background:var(--fundo);color:var(--tinta);font:16px/1.45 system-ui,"Segoe UI",Roboto,sans-serif}
 h1{font-size:1.5rem;margin:0}h2{font-size:1.1rem;margin:0 0 .75rem}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -88,7 +88,7 @@ dialog{border:0;border-radius:10px;padding:1.25rem;width:min(520px,calc(100vw - 
 dialog::backdrop{background:#000a}
 dialog form{display:grid;gap:.9rem}
 .acoes{display:flex;gap:.6rem;justify-content:flex-end;flex-wrap:wrap}
-dl{display:grid;grid-template-columns:auto 1fr;gap:.3rem 1rem;margin:0}dt{color:var(--fraca)}dd{margin:0;text-align:right;overflow-wrap:anywhere}
+dl{display:grid;grid-template-columns:auto 1fr;gap:.3rem 1rem;margin:0}dt{color:var(--fraca)}dd{margin:0;text-align:right;overflow-wrap:break-word}
 #aviso{pointer-events:none;position:fixed;width:max-content;left:50%;bottom:1.25rem;transform:translateX(-50%);background:#111;color:#fff;padding:.75rem 1.1rem;border-radius:8px;max-width:calc(100vw - 2rem);z-index:20;border-left:5px solid var(--laranja)}
 #aviso:empty{display:none}
 .so-impressao{display:none}
@@ -103,6 +103,15 @@ h3{font-size:.95rem;margin:0 0 .5rem}
 .hb i{display:block;height:14px;border-bottom:0;background:#f0ede9;border-radius:0 4px 4px 0}.hb b{display:block;height:100%;border-radius:0 4px 4px 0;background:var(--laranja)}
 .hb b.fila{background:var(--erro)}.hb b.produzindo{background:#d97a00}.hb b.pronto{background:var(--ok)}
 a.botao.claro{background:#fff;border:1px solid #8f8a84;color:var(--tinta)}
+/* peças sob medida */
+.abas{display:flex;gap:.4rem;margin-bottom:1rem;flex-wrap:wrap}.abas button[aria-pressed=true]{background:#111;color:#fff;border-color:#111}
+.peca{border:1px solid var(--linha);border-left:4px solid var(--laranja);border-radius:0 8px 8px 0;padding:.9rem}
+.nome-qtd{display:grid;grid-template-columns:minmax(0,1fr) 7.5rem;gap:.75rem;align-items:end}
+.fotos{display:flex;flex-wrap:wrap;gap:.6rem;margin:.4rem 0}.fotos span{position:relative}.fotos .mini{width:84px;height:84px}
+.fotos span button{position:absolute;top:-8px;right:-8px;min-height:32px;width:32px;padding:0;border-radius:50%}
+.bolha{display:inline-block;min-width:1.35em;padding:0 .35em;border-radius:1em;background:var(--laranja);color:#111;font-size:.8em;text-align:center;line-height:1.5}
+.alerta-calc{margin:0 0 1rem;padding:.7rem .9rem;border-left:4px solid var(--laranja);background:#fff3ea}
+.visor{width:min(720px,calc(100vw - 1rem))}
 /* calculadora */
 .preco{background:#111;color:#fff;border:0;position:sticky;top:76px}
 .preco h2,.preco label{color:#fff}.preco .fraco{color:#bdb8b2}
@@ -122,6 +131,7 @@ details .pilha{padding-top:.5rem}
 .bonus{display:flex;flex-wrap:wrap;gap:.4rem .7rem;align-items:center;border-left:4px solid var(--laranja);padding-left:.7rem}.bonus label{display:flex;align-items:center;gap:.5rem}.bonus input{width:70px;margin:0;text-align:center;padding:.3rem}
 @media(max-width:760px){
  .preco{position:static}
+ .nome-qtd{grid-template-columns:minmax(0,1fr)}.peca{padding:.75rem .6rem}.grade.tres{gap:.4rem}.grade.tres label{font-size:.76rem}.grade.tres input{font-size:1rem;padding:.5rem .4rem}
  .hb{grid-template-columns:1fr auto;gap:.15rem .7rem;padding:.4rem 0}.hb i{grid-row:2;grid-column:1/-1}
  .venda{grid-template-columns:minmax(0,1fr)}.lista{max-height:320px}
  header{padding:.4rem .5rem;gap:.25rem}header img{display:none}nav{justify-content:space-between;gap:0}nav a{padding:.6rem .2rem;font-size:.84rem}
