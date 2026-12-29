@@ -1,9 +1,9 @@
 'use strict';
 // Calculadora de preço e orçamentos. Usa as funções de app.js.
-// Valores da calculadora original. Valem enquanto ninguém salvar outros em Parâmetros.
-const PADRAO = { hora_maquina: 1.523, hora_manual: 0, falha: 0, lucro: 30, arredondar: 'nao', validade_dias: 7,
-  canais: [{ nome: 'Venda externa', taxa: 5, fixa: 1 }], filamentos: [{ nome: 'Filamento padrão', kg: 120 }], insumos: [] };
-const configAtual = () => E.config || PADRAO;
+// Os valores de verdade ficam no banco (Orçar > Parâmetros), nunca aqui: este código é público.
+const SEM_VALORES = { hora_maquina: 0, hora_manual: 0, falha: 0, lucro: 0, arredondar: 'nao', validade_dias: 7,
+  canais: [{ nome: 'Venda externa', taxa: 0, fixa: 0 }], filamentos: [{ nome: 'Filamento padrão', kg: 0 }], insumos: [] };
+const configAtual = () => E.config || SEM_VALORES;
 let orc = orcNovo();
 let orcamentos = [];
 function orcNovo() {
@@ -48,6 +48,7 @@ async function telaOrcar() {
   tela.onclick = null;
   if (!orc.vendedor) orc.vendedor = pedido.vendedor;
   tela.innerHTML = `<div class="topo"><h1>Orçar</h1><button id="limpar">Limpar</button><button id="par">Parâmetros</button></div>${abas()}
+  ${E.config ? '' : '<p class="alerta-calc">Antes de calcular, preencha os valores em <b>Parâmetros</b>.</p>'}
   ${orc.sol ? `<p class="alerta-calc">Calculando <b>${esc(orc.descricao)}</b>, da solicitação nº ${orc.sol.id}.</p>` : ''}
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="venda"><form id="f-orc" class="cartao pilha" novalidate>
