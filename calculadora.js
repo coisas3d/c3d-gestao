@@ -1,5 +1,9 @@
 'use strict';
 // Calculadora de preço e orçamentos. Usa as funções de app.js.
+// Valores da calculadora original. Valem enquanto ninguém salvar outros em Parâmetros.
+const PADRAO = { hora_maquina: 1.523, hora_manual: 0, falha: 0, lucro: 30, arredondar: 'nao', validade_dias: 7,
+  canais: [{ nome: 'Venda externa', taxa: 5, fixa: 1 }], filamentos: [{ nome: 'Filamento padrão', kg: 120 }], insumos: [] };
+const configAtual = () => E.config || PADRAO;
 let orc = orcNovo();
 let orcamentos = [];
 function orcNovo() {
@@ -40,26 +44,20 @@ function calcular(o, cfg) {
 
 // ---------- tela ----------
 async function telaOrcar() {
-  const cfg = E.config, tela = $('#tela');
+  const cfg = configAtual(), tela = $('#tela');
   tela.onclick = null;
-  if (!cfg) {
-    tela.innerHTML = `<div class="topo"><h1>Orçar uma peça</h1></div><section class="cartao pilha"><p style="margin:0">Antes de usar, informe os custos da empresa. Eles ficam guardados no banco, só para quem tem a senha.</p>
-      <div class="acoes" style="justify-content:flex-start"><button class="principal" id="imp">Importar arquivo de parâmetros</button><button id="par">Preencher à mão</button></div></section>`;
-    $('#imp').onclick = importarParametros; $('#par').onclick = () => parametros();
-    return;
-  }
   if (!orc.vendedor) orc.vendedor = pedido.vendedor;
   tela.innerHTML = `<div class="topo"><h1>Orçar uma peça</h1><button id="limpar">Limpar</button><button id="par">Parâmetros</button></div>
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="venda"><form id="f-orc" class="cartao pilha" novalidate>
     <label>Nome da peça <input name="descricao" maxlength="120" placeholder="Ex.: Vaso geométrico" value="${esc(orc.descricao)}"></label>
-    <div><h2>Material</h2><div id="materiais"></div><button type="button" id="mais-mat" class="texto">+ Outra cor ou filamento</button></div>
-    <fieldset><legend>Tempo de impressão</legend><div class="grade"><label>Horas <input name="horas" inputmode="decimal" value="${esc(orc.horas)}"></label><label>Minutos <input name="minutos" inputmode="decimal" value="${esc(orc.minutos)}"></label></div></fieldset>
+    <div>${cfg.filamentos.length > 1 ? '<h2>Material</h2>' : ''}<div id="materiais"></div><button type="button" id="mais-mat" class="texto" ${cfg.filamentos.length > 1 ? '' : 'hidden'}>+ Outra cor ou filamento</button></div>
+    <fieldset><legend>Tempo de impressão</legend><div class="grade"><label>Horas <input name="horas" inputmode="decimal" placeholder="Ex.: 10 ou 10,2" value="${esc(orc.horas)}"></label><label>Minutos <input name="minutos" inputmode="decimal" value="${esc(orc.minutos)}"></label></div><p class="fraco pequeno" id="tempo" style="margin:.35rem 0 0"></p></fieldset>
     <div class="grade"><label>Quantidade <input name="qtd" inputmode="numeric" value="${esc(orc.qtd)}"></label>
-      <label>Onde vai vender <select name="canal">${cfg.canais.map((c, i) => `<option value="${i}" ${i === +orc.canal ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></label></div>
-    <details ${orc.insumos.length || orc.manual || orc.lucro || orc.rende !== '1' ? 'open' : ''}><summary>Embalagem, acabamento e lucro</summary><div class="pilha">
-      <div><b class="pequeno">Embalagem e insumos, por peça</b><div id="insumos"></div><button type="button" id="mais-ins" class="texto">+ Adicionar insumo</button></div>
-      <div class="grade"><label>Trabalho manual por peça (min) <input name="manual" inputmode="decimal" value="${esc(orc.manual)}"></label>
+      <label ${cfg.canais.length > 1 ? '' : 'hidden'}>Onde vai vender <select name="canal">${cfg.canais.map((c, i) => `<option value="${i}" ${i === +orc.canal ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></label></div>
+    <details ${orc.insumos.length || orc.manual || orc.lucro || orc.rende !== '1' ? 'open' : ''}><summary>Mais opções</summary><div class="pilha">
+      <div ${cfg.insumos.length ? '' : 'hidden'}><b class="pequeno">Embalagem e insumos, por peça</b><div id="insumos"></div><button type="button" id="mais-ins" class="texto">+ Adicionar insumo</button></div>
+      <div class="grade"><label ${cfg.hora_manual ? '' : 'hidden'}>Trabalho manual por peça (min) <input name="manual" inputmode="decimal" value="${esc(orc.manual)}"></label>
       <label>Lucro sobre o custo (%) <input name="lucro" inputmode="decimal" placeholder="${String(cfg.lucro).replace('.', ',')}" value="${esc(orc.lucro)}"></label>
       <label>Peças por impressão <input name="rende" inputmode="numeric" value="${esc(orc.rende)}"></label></div>
       <p class="fraco pequeno" style="margin:0">Se a mesa imprime várias peças de uma vez, informe acima o peso e o tempo da mesa inteira.</p></div></details>
@@ -68,7 +66,7 @@ async function telaOrcar() {
     <label>Preço combinado por peça (opcional) <input id="combinado" inputmode="decimal" placeholder="Igual ao sugerido" value="${esc(orc.combinado)}"></label>
     <p class="alerta" id="alerta" role="status"></p>
     <div class="total"><span id="tot-r"></span><strong class="num" id="tot"></strong></div>
-    <details id="custos"><summary>Ver custos e lucro</summary><div id="det"></div></details>
+    <details id="custos" open><summary>Detalhamento de custos</summary><div id="det"></div></details>
     <p class="erro" role="alert"></p><button class="principal" id="salvar">Salvar orçamento</button></section></div>
   <section class="cartao" style="margin-top:1rem"><div class="topo"><h2 style="margin:0 auto 0 0">Orçamentos</h2></div>
     <form id="filtros" class="grade"><label>Buscar <input name="busca" type="search" placeholder="Cliente, peça ou número"></label><label>Situação <select name="status"><option value="">Todos</option><option value="aberto">Abertos</option><option value="aprovado">Aprovados</option><option value="recusado">Recusados</option></select></label></form>
@@ -100,32 +98,36 @@ async function telaOrcar() {
   try { orcamentos = (await api('GET', '/orcamentos')).orcamentos; if (alvo.isConnected) mostrarOrcamentos(); } catch (e) { if (alvo.isConnected) alvo.innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
 }
 function linhasOrc() {
-  const cfg = E.config;
+  const cfg = configAtual();
+  if (cfg.filamentos.length === 1) orc.materiais = [{ nome: cfg.filamentos[0].nome, g: orc.materiais[0].g }];
   for (const m of orc.materiais) if (!cfg.filamentos.some((x) => x.nome === m.nome)) m.nome = cfg.filamentos[0].nome;
   orc.insumos = orc.insumos.filter((i) => cfg.insumos.some((x) => x.nome === i.nome));
   const sel = (l, v, rot) => `<select data-c="nome" aria-label="${rot}">${l.map((x) => `<option ${x.nome === v ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select>`;
-  $('#materiais').innerHTML = orc.materiais.map((m, i) => `<div class="linha" data-lista="materiais" data-i="${i}">${sel(cfg.filamentos, m.nome, 'Filamento')}<input data-c="g" inputmode="decimal" placeholder="gramas" aria-label="Peso em gramas" value="${esc(m.g)}"><button type="button" aria-label="Remover filamento" ${orc.materiais.length < 2 ? 'disabled' : ''}>×</button></div>`).join('');
+  if (cfg.filamentos.length === 1) $('#materiais').innerHTML = `<div class="linha uma" data-lista="materiais" data-i="0"><label>Peso da peça (gramas) <input data-c="g" inputmode="decimal" placeholder="Ex.: 150" value="${esc(orc.materiais[0].g)}"></label></div>`;
+  else $('#materiais').innerHTML = orc.materiais.map((m, i) => `<div class="linha" data-lista="materiais" data-i="${i}">${sel(cfg.filamentos, m.nome, 'Filamento')}<input data-c="g" inputmode="decimal" placeholder="gramas" aria-label="Peso em gramas" value="${esc(m.g)}"><button type="button" aria-label="Remover filamento" ${orc.materiais.length < 2 ? 'disabled' : ''}>×</button></div>`).join('');
   $('#insumos').innerHTML = orc.insumos.map((m, i) => `<div class="linha" data-lista="insumos" data-i="${i}">${sel(cfg.insumos, m.nome, 'Insumo')}<input data-c="q" inputmode="decimal" aria-label="Quantidade do insumo" value="${esc(m.q)}"><button type="button" aria-label="Remover insumo">×</button></div>`).join('');
 }
 function mostrarPreco() {
-  const r = calcular(orc, E.config), pronto = r.valido && isFinite(r.sugerido), ok = pronto && r.preco > 0;
+  const r = calcular(orc, configAtual()), pronto = r.valido && isFinite(r.sugerido), ok = pronto && r.preco > 0;
+  const cfg = configAtual(), min = Math.round((num(orc.horas) + num(orc.minutos) / 60) * 60);
+  $('#tempo').textContent = isNaN(min) ? 'Tempo inválido: use só números.' : min ? `Tempo total: ${Math.floor(min / 60)} h ${min % 60} min` : 'Pode usar fração: 10,2 horas é o mesmo que 10 horas e 12 minutos.';
   $('#sug').textContent = pronto ? reais(r.sugerido) : 'R$ --';
   $('#tot-r').textContent = r.qtd > 1 ? `Total de ${r.qtd} peças` : 'Total';
   $('#tot').textContent = ok && r.qtd >= 1 ? reais(r.preco * Math.floor(r.qtd)) : 'R$ --';
   $('#alerta').textContent = !ok ? (pronto ? 'Preço combinado inválido.' : '') : r.preco < r.minimo ? `Prejuízo: o mínimo para não perder dinheiro é ${reais(r.minimo)} por peça.` : r.preco < r.sugerido ? 'Abaixo do sugerido, mas ainda com lucro.' : '';
   $('#painel .erro').textContent = '';
   const L = (n, v) => `<tr><td>${n}</td><td class="n">${v}</td></tr>`, c = (x) => reais(Math.round(x * 100));
-  $('#det').innerHTML = !ok ? '<p class="fraco">Informe o peso ou o tempo.</p>' : `<table><tbody>${L('Material', c(r.material))}${L('Máquina e energia', c(r.maquina))}${r.manual ? L('Trabalho manual', c(r.manual)) : ''}${r.insumos ? L('Embalagem e insumos', c(r.insumos)) : ''}${r.falha ? L('Reserva para falhas', c(r.falha)) : ''}
+  $('#det').innerHTML = !ok ? '<p class="fraco">Informe o peso ou o tempo.</p>' : `<table><tbody>${L(cfg.filamentos.length === 1 ? `Material (${reais(cfg.filamentos[0].kg / 10)}/g)` : 'Material', c(r.material))}${L(`Máquina (${reais(cfg.hora_maquina * 100)}/h)`, c(r.maquina))}${r.manual ? L('Trabalho manual', c(r.manual)) : ''}${r.insumos ? L('Embalagem e insumos', c(r.insumos)) : ''}${r.falha ? L('Reserva para falhas', c(r.falha)) : ''}
     ${L('<b>Custo por peça</b>', `<b>${c(r.custo)}</b>`)}${L(`Taxas (${esc(r.canal.nome)})`, reais(Math.round(r.taxas)))}${L('<b>Lucro por peça</b>', `<b>${reais(Math.round(r.ganho))}</b>`)}${L('Lucro sobre o preço', pct(r.ganho / r.preco))}${r.qtd > 1 ? L('Lucro total', reais(Math.round(r.ganho * r.qtd))) : ''}${L('Preço mínimo sem prejuízo', reais(r.minimo))}</tbody></table>
     ${r.porCanal.length > 1 ? `<table style="margin-top:.75rem"><thead><tr><th>Preço sugerido por canal</th><th></th></tr></thead><tbody>${r.porCanal.map(([n, v]) => L(esc(n), reais(v))).join('')}</tbody></table>` : ''}`;
 }
 
 // ---------- salvar e acompanhar ----------
 function salvarOrcamento() {
-  const r = calcular(orc, E.config), erro = $('#painel .erro');
+  const r = calcular(orc, configAtual()), erro = $('#painel .erro');
   erro.textContent = !r.valido ? 'Informe o peso ou o tempo de impressão, só com números.' : !(r.preco > 0) ? 'Preço combinado inválido.' : !(Number.isInteger(r.qtd) && r.qtd > 0) ? 'Quantidade inválida.' : '';
   if (erro.textContent) return;
-  const val = new Date(); val.setDate(val.getDate() + E.config.validade_dias);
+  const val = new Date(); val.setDate(val.getDate() + configAtual().validade_dias);
   const chave = crypto.randomUUID();
   janela(`<h2>Salvar orçamento</h2><div class="total" style="border:0;padding:0"><span>${r.qtd} × ${reais(r.preco)}</span><strong class="num">${reais(r.preco * r.qtd)}</strong></div>
     ${r.preco < r.minimo ? `<p class="erro">Atenção: este preço dá prejuízo.</p>` : ''}
@@ -172,7 +174,6 @@ function verOrcamento(o) {
 // ---------- parâmetros ----------
 const vir = (n) => String(n).replace('.', ',');
 function parametros(c) {
-  c = c || { hora_maquina: '', hora_manual: '', falha: 0, lucro: '', arredondar: 'nao', validade_dias: 7, canais: [{ nome: 'Venda externa', taxa: 0, fixa: 0 }], filamentos: [{ nome: 'Filamento padrão', kg: '' }], insumos: [] };
   const linha = { canais: (x) => `<div class="linha tres"><input aria-label="Canal" value="${esc(x.nome)}"><input inputmode="decimal" aria-label="Taxa em %" placeholder="%" value="${vir(x.taxa)}"><input inputmode="decimal" aria-label="Taxa fixa em R$" placeholder="R$" value="${vir(x.fixa)}"><button type="button" aria-label="Remover">×</button></div>`,
     filamentos: (x) => `<div class="linha"><input aria-label="Filamento" value="${esc(x.nome)}"><input inputmode="decimal" aria-label="R$ por kg" placeholder="R$/kg" value="${vir(x.kg)}"><button type="button" aria-label="Remover">×</button></div>`,
     insumos: (x) => `<div class="linha"><input aria-label="Insumo" value="${esc(x.nome)}"><input inputmode="decimal" aria-label="R$ por unidade" placeholder="R$/un" value="${vir(x.custo)}"><button type="button" aria-label="Remover">×</button></div>` };
@@ -183,7 +184,7 @@ function parametros(c) {
     <label>Lucro sobre o custo (%) <input name="lucro" inputmode="decimal" value="${vir(c.lucro)}"></label><label>Reserva para falhas (%) <input name="falha" inputmode="decimal" value="${vir(c.falha)}"></label>
     <label>Arredondar para cima <select name="arredondar">${[['nao', 'Não arredondar'], ['50', 'De 50 em 50 centavos'], ['90', 'Terminar em ,90']].map(([v, n]) => `<option value="${v}" ${v === c.arredondar ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <label>Validade (dias) <input name="validade_dias" inputmode="numeric" value="${c.validade_dias}"></label></div>
-    ${bloco('canais', 'Canais de venda (taxa % e taxa fixa R$)')}${bloco('filamentos', 'Filamentos (R$ por kg)')}${bloco('insumos', 'Embalagem e insumos (R$ por unidade)')}${acoes('Salvar parâmetros')}`, async (f) => {
+    ${bloco('canais', 'Canais de venda (taxa % e taxa fixa R$)')}${bloco('filamentos', 'Filamentos (R$ por kg)')}${bloco('insumos', 'Embalagem e insumos (R$ por unidade)')}<button type="button" class="texto" id="imp">Importar de um arquivo</button>${acoes('Salvar parâmetros')}`, async (f) => {
     const n = (v, nome) => { const x = num(v); if (!String(v).trim() || isNaN(x)) throw new Error(`${nome}: valor inválido.`); return x; };
     const ler = (k, fn) => $$(`[data-k=${k}] .linha`, f).map((l) => $$('input', l).map((i) => i.value.trim())).filter((v) => v.some(Boolean)).map(fn);
     const novo = { hora_maquina: n(f.hora_maquina.value, 'Hora de máquina'), hora_manual: n(f.hora_manual.value, 'Hora de trabalho'), lucro: n(f.lucro.value, 'Lucro'), falha: n(f.falha.value, 'Reserva para falhas'),
@@ -191,6 +192,7 @@ function parametros(c) {
       canais: ler('canais', ([nome, t, x]) => ({ nome, taxa: n(t, nome), fixa: n(x, nome) })), filamentos: ler('filamentos', ([nome, x]) => ({ nome, kg: n(x, nome) })), insumos: ler('insumos', ([nome, x]) => ({ nome, custo: n(x, nome) })) };
     await gravarParametros(novo);
   });
+  $('#imp', f).onclick = () => { $('#dlg').close(); importarParametros(); };
   f.onclick = (ev) => {
     const m = ev.target.closest('[data-mais]'), x = ev.target.closest('.linha button');
     if (m) { const d = $(`[data-k=${m.dataset.mais}]`, f); d.insertAdjacentHTML('beforeend', linha[m.dataset.mais](vazio[m.dataset.mais])); $('input', d.lastElementChild).focus(); }

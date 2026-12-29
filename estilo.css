@@ -94,7 +94,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:.3rem 1rem;margin:0}dt{color:
 .preco table{color:#fff}.preco th{color:#bdb8b2;border-color:#666}.preco td{border-color:#333}
 .alerta{border-left:4px solid var(--laranja);padding:.4rem .7rem;margin:0}.alerta:empty{display:none}
 .linha{display:grid;grid-template-columns:minmax(0,1fr) 110px 44px;gap:.4rem;margin-top:.4rem}
-.linha.tres{grid-template-columns:minmax(0,1fr) 80px 90px 44px}.linha button{padding:0}
+.linha.tres{grid-template-columns:minmax(0,1fr) 80px 90px 44px}.linha.uma{grid-template-columns:1fr;margin:0}.linha button{padding:0}
 details>summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center;gap:.5rem}
 details>summary::before{content:'+';font-size:1.3rem;width:1rem}details[open]>summary::before{content:'−'}
 details .pilha{padding-top:.5rem}
