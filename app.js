@@ -24,7 +24,7 @@ if (codigoLink && (!guarda.ler() || guarda.ler().startsWith('v_'))) guarda.por(t
 if (porLink) { document.documentElement.classList.add('simples'); $('link[rel=manifest]').remove(); }
 let E = { produtos: [], clientes: [], vendedores: [], pagamentos: [] };
 let pedido = pedidoNovo();
-function pedidoNovo() { return { vendedor: '', cliente: '', data: hoje(), pagamento: '', desconto: '', itens: new Map(), chave: '' }; }
+function pedidoNovo() { return { vendedor: '', cliente: '', data: hoje(), pagamento: '', desconto: '', motivo: '', itens: new Map(), bonus: new Map(), chave: '' }; }
 
 // Lê "1.234,56", "12,5" ou "12.5" e devolve centavos (NaN se inválido)
 function centavos(v) {
@@ -205,8 +205,10 @@ function telaVender() {
       <label>Cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(pedido.cliente)}"></label>
       <label>Data da venda <input type="date" name="data" value="${pedido.data}"></label>
       <div><h2>Itens do pedido</h2><ul class="carrinho" id="carrinho"></ul></div>
-      ${E.vendedor ? '' : `<label>Desconto (R$) <input name="desconto" inputmode="decimal" placeholder="0,00" value="${esc(pedido.desconto)}"></label>`}
-      <fieldset><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, pedido.pagamento)}</fieldset>
+      ${E.vendedor ? '' : `<label id="c-desc">Desconto (R$) <input name="desconto" inputmode="decimal" placeholder="0,00" value="${esc(pedido.desconto)}"></label>`}
+      <label id="c-motivo" hidden>Motivo da bonificação <input name="motivo" maxlength="200" list="motivos" placeholder="Ex.: presente, brinde, troca" value="${esc(pedido.motivo)}"></label>
+      <datalist id="motivos"><option value="Presente"><option value="Brinde na compra"><option value="Divulgação ou parceria"><option value="Compensação por problema"></datalist>
+      <fieldset id="c-pag"><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, pedido.pagamento)}</fieldset>
       <div class="total"><span>Total do pedido</span><strong class="num" id="total"></strong></div>
       <p class="erro" role="alert"></p>
       <button class="principal">Finalizar pedido</button>
@@ -214,7 +216,7 @@ function telaVender() {
   </div>`;
   const f = $('#f-venda');
   f.oninput = (ev) => {
-    if (['vendedor', 'cliente', 'data', 'pagamento', 'desconto'].includes(ev.target.name)) pedido[ev.target.name] = ev.target.value;
+    if (['vendedor', 'cliente', 'data', 'pagamento', 'desconto', 'motivo'].includes(ev.target.name)) pedido[ev.target.name] = ev.target.value;
     if (ev.target.name === 'desconto') mostrarTotal();
     if (ev.target.name === 'data' && pedido.data) { conferirItens(); listarParaVenda(); mostrarCarrinho(); }
   };
@@ -227,9 +229,10 @@ function telaVender() {
   $('#carrinho').onclick = (ev) => {
     const b = ev.target.closest('button'); if (!b) return;
     const id = +b.closest('li').dataset.id;
+    if (b.dataset.b) { mudarBonus(id, b.dataset.b === 'tudo' ? pedido.itens.get(id) : 0); return; }
     mudarQtd(id, pedido.itens.get(id) + +b.dataset.d);
   };
-  $('#carrinho').onchange = (ev) => mudarQtd(+ev.target.closest('li').dataset.id, Math.floor(+ev.target.value) || 0);
+  $('#carrinho').onchange = (ev) => (ev.target.dataset.bonus ? mudarBonus : mudarQtd)(+ev.target.closest('li').dataset.id, Math.floor(+ev.target.value) || 0);
   conferirItens();
   listarParaVenda(); mostrarCarrinho();
 }
@@ -240,13 +243,19 @@ function conferirItens() {
     const p = E.produtos.find((x) => x.id === id);
     if (!p || p.estoque < 1 || !aVenda(p, pedido.data)) { pedido.itens.delete(id); fora.push(p ? p.nome : 'um produto'); } else if (q > p.estoque) { pedido.itens.set(id, p.estoque); fora.push(p.nome); }
   }
+  for (const [id, b] of pedido.bonus) { const q = pedido.itens.get(id) || 0; if (!q) pedido.bonus.delete(id); else if (b > q) pedido.bonus.set(id, q); }
   if (fora.length) avisar(`Confira o pedido: mudou a disponibilidade de ${fora.join(', ')}.`);
 }
 function mudarQtd(id, q) {
   const p = E.produtos.find((x) => x.id === id);
   if (q > p.estoque) { avisar(`${p.nome}: só há ${p.estoque} em estoque.`); q = p.estoque; }
   if (q < 1) pedido.itens.delete(id); else pedido.itens.set(id, q);
-  listarParaVenda(); mostrarCarrinho();
+  listarParaVenda(); mudarBonus(id, pedido.bonus.get(id) || 0);
+}
+function mudarBonus(id, b) { // quantas peças do item saem de graça
+  b = Math.min(Math.max(b, 0), pedido.itens.get(id) || 0);
+  if (b) pedido.bonus.set(id, b); else pedido.bonus.delete(id);
+  mostrarCarrinho();
 }
 function listarParaVenda() {
   const t = semAcento($('#busca').value.trim());
@@ -257,35 +266,41 @@ function listarParaVenda() {
       <span class="fraco pequeno">Cód. ${p.codigo}${tamanho(p) ? ` · ${tamanho(p)}` : ''}</span><span class="pequeno dir ${classeSaldo(p, s)}">${!p.venda_cent ? 'Falta o valor de venda' : s < 1 ? 'Sem saldo' : `Saldo: ${s}`}</span></button></li>`;
   }).join('') || `<li class="vazio">${E.produtos.length ? 'Nenhum produto encontrado.' : 'Cadastre os produtos na tela Estoque.'}</li>`;
 }
-const itensPedido = () => [...pedido.itens].map(([id, q]) => ({ p: E.produtos.find((x) => x.id === id), q }));
+const itensPedido = () => [...pedido.itens].map(([id, q]) => ({ p: E.produtos.find((x) => x.id === id), q, b: pedido.bonus.get(id) || 0 }));
+const soBonus = () => pedido.itens.size > 0 && itensPedido().every((i) => i.b === i.q);
 function totais() {
-  const sub = soma(itensPedido(), (i) => i.p.venda_cent * i.q), desc = centavos(pedido.desconto);
+  const sub = soma(itensPedido(), (i) => i.p.venda_cent * (i.q - i.b)), desc = soBonus() ? 0 : centavos(pedido.desconto);
   return { sub, desc, total: sub - (desc || 0) };
 }
-function mostrarTotal() { $('#total').textContent = reais(Math.max(0, totais().total)); }
+function mostrarTotal() {
+  $('#total').textContent = reais(Math.max(0, totais().total));
+  if (E.vendedor) return;
+  $('#c-motivo').hidden = !pedido.bonus.size;
+  $('#c-desc').hidden = $('#c-pag').hidden = soBonus(); // tudo de graça: não há o que pagar
+}
 function mostrarCarrinho() {
-  $('#carrinho').innerHTML = itensPedido().map(({ p, q }) => `<li data-id="${p.id}"><span><b>${esc(p.nome)}</b><br><span class="fraco pequeno">${reais(p.venda_cent)} cada</span></span>
-    <b class="num dir">${reais(p.venda_cent * q)}</b>
+  $('#carrinho').innerHTML = itensPedido().map(({ p, q, b }) => `<li data-id="${p.id}"><span><b>${esc(p.nome)}</b><br><span class="fraco pequeno">${reais(p.venda_cent)} cada</span></span>
+    <b class="num dir">${reais(p.venda_cent * (q - b))}</b>
     <span class="qtd"><button type="button" data-d="-1" aria-label="Diminuir ${esc(p.nome)}">−</button><input type="number" min="0" max="${p.estoque}" value="${q}" aria-label="Quantidade de ${esc(p.nome)}"><button type="button" data-d="1" aria-label="Aumentar ${esc(p.nome)}">+</button></span>
-    <span class="fraco pequeno dir">de ${p.estoque}</span></li>`).join('') || '<li class="fraco">Toque em um produto da lista para adicionar.</li>';
+    <span class="fraco pequeno dir">de ${p.estoque}</span>${E.vendedor ? '' : b ? `<span class="bonus largo"><label>Bonificadas <input type="number" data-bonus="1" min="0" max="${q}" value="${b}"></label><span class="pequeno">de ${q} ${q > 1 ? 'peças saem' : 'peça sai'} de graça</span><button type="button" class="texto" data-b="nada">Desfazer</button></span>` : `<button type="button" class="texto largo bonificar" data-b="tudo">Bonificar</button>`}</li>`).join('') || '<li class="fraco">Toque em um produto da lista para adicionar.</li>';
   mostrarTotal();
 }
 function conferirPedido() {
   const erro = $('#f-venda .erro'), t = totais();
   pedido.cliente = pedido.cliente.trim();
   const falta = !pedido.vendedor ? 'Escolha o vendedor.' : !pedido.cliente ? 'Informe o nome do cliente.' : !pedido.data ? 'Informe a data da venda.'
-    : !pedido.itens.size ? 'Adicione pelo menos um produto.' : !pedido.pagamento ? 'Escolha a forma de pagamento.'
+    : !pedido.itens.size ? 'Adicione pelo menos um produto.' : pedido.bonus.size && !pedido.motivo.trim() ? 'Informe o motivo da bonificação.' : !pedido.pagamento && !soBonus() ? 'Escolha a forma de pagamento.'
       : isNaN(t.desc) ? 'Desconto inválido.' : t.total < 0 ? 'O desconto é maior que o pedido.' : '';
   erro.textContent = falta;
   if (falta) return;
   // A mesma chave vale para reenvios do mesmo pedido: evita venda duplicada se a internet cair.
   const corpo = { vendedor: pedido.vendedor, cliente: pedido.cliente, data: pedido.data, pagamento: pedido.pagamento, desconto_cent: t.desc, total_cent: t.total,
-    itens: itensPedido().map((i) => ({ produto_id: i.p.id, qtd: i.q })) };
+    itens: itensPedido().map((i) => ({ produto_id: i.p.id, qtd: i.q, bonus: i.b })), ...(pedido.bonus.size ? { motivo_bonificacao: pedido.motivo.trim() } : {}) };
   const assinatura = JSON.stringify(corpo);
   if (pedido.assinatura !== assinatura) { pedido.assinatura = assinatura; pedido.chave = crypto.randomUUID(); }
   janela(`<h2>Confirmar este pedido?</h2>
-    <dl><dt>Vendedor</dt><dd>${esc(pedido.vendedor)}</dd><dt>Cliente</dt><dd>${esc(pedido.cliente)}</dd><dt>Data</dt><dd>${dataBR(pedido.data)}</dd><dt>Pagamento</dt><dd>${esc(pedido.pagamento)}</dd></dl>
-    <table><tbody>${itensPedido().map((i) => `<tr><td>${i.q} × ${esc(i.p.nome)}</td><td class="n">${reais(i.p.venda_cent * i.q)}</td></tr>`).join('')}
+    <dl><dt>Vendedor</dt><dd>${esc(pedido.vendedor)}</dd><dt>Cliente</dt><dd>${esc(pedido.cliente)}</dd><dt>Data</dt><dd>${dataBR(pedido.data)}</dd><dt>Pagamento</dt><dd>${soBonus() ? 'Bonificação' : esc(pedido.pagamento)}</dd>${pedido.bonus.size ? `<dt>Motivo da bonificação</dt><dd>${esc(pedido.motivo)}</dd>` : ''}</dl>
+    <table><tbody>${itensPedido().map((i) => (i.q > i.b ? `<tr><td>${i.q - i.b} × ${esc(i.p.nome)}</td><td class="n">${reais(i.p.venda_cent * (i.q - i.b))}</td></tr>` : '') + (i.b ? `<tr><td>${i.b} × ${esc(i.p.nome)}</td><td class="n baixo">Bonificação</td></tr>` : '')).join('')}
     ${t.desc ? `<tr><td>Desconto</td><td class="n">− ${reais(t.desc)}</td></tr>` : ''}</tbody></table>
     <div class="total"><span>Total</span><strong class="num">${reais(t.total)}</strong></div>
     <p class="fraco pequeno" style="margin:0">Ao confirmar, os itens saem do estoque.</p>${acoes('Sim, confirmar')}`, async () => {
@@ -349,24 +364,27 @@ function telaVendas() {
   <form id="filtros" class="cartao grade nao-imprimir">${camposPeriodo()}
     <label>Vendedor <select name="vendedor">${opcoes(E.vendedores.map((v) => [v, v]), 'Todos')}</select></label>
     <label>Produto <select name="produto">${produtosOpc()}</select></label>
-    <label>Pagamento <select name="pagamento">${opcoes(E.pagamentos.map((v) => [v, v]), 'Todos')}</select></label>
+    <label>Pagamento <select name="pagamento">${opcoes([...E.pagamentos, 'Bonificação'].map((v) => [v, v]), 'Todos')}</select></label>
     <label>Cliente <input name="cliente" type="search" placeholder="Parte do nome"></label>
+    <label>Bonificação <select name="bonus"><option value="">Mostrar tudo</option><option value="1">Só bonificações</option><option value="0">Sem bonificações</option></select></label>
     <label>Situação <select name="status"><option value="ok">Confirmadas</option><option value="cancelada">Canceladas</option><option value="">Todas</option></select></label>
   </form><div id="res"><p class="vazio">Carregando...</p></div>`;
   $('#imprimir').onclick = () => print();
   $('#csv').onclick = () => baixarCSV(`vendas_${periodo.de}_a_${periodo.ate}.csv`, [
-    ['Pedido', 'Data', 'Vendedor', 'Cliente', 'Pagamento', 'Situação', 'Código', 'Produto', 'Quantidade', 'Preço unitário', 'Desconto', 'Total líquido', 'Custo', 'Lucro'],
+    ['Pedido', 'Data', 'Vendedor', 'Cliente', 'Pagamento', 'Situação', 'Código', 'Produto', 'Quantidade', 'Preço unitário', 'Desconto', 'Total líquido', 'Custo', 'Lucro', 'Bonificação', 'Preço normal', 'Motivo da bonificação'],
     ...linhasFiltradas().map(({ v, i, liq }) => [v.id, dataBR(v.data), v.vendedor, v.cliente, v.pagamento, v.status === 'ok' ? 'Confirmada' : 'Cancelada', i.codigo, i.nome, i.qtd,
-      decimal(i.venda_cent), decimal(i.venda_cent * i.qtd - liq), decimal(liq), decimal(i.custo_cent * i.qtd), decimal(liq - i.custo_cent * i.qtd)])]);
+      decimal(i.venda_cent), decimal(i.venda_cent * i.qtd - liq), decimal(liq), decimal(i.custo_cent * i.qtd), decimal(liq - i.custo_cent * i.qtd), i.bonificado ? 'Sim' : 'Não', decimal(cheio(i)), i.bonificado ? v.motivo_bonificacao : ''])]);
   $('#tela').onclick = (ev) => { const b = ev.target.closest('[data-venda]'); if (b) verVenda(vendas.find((v) => v.id === +b.dataset.venda)); };
   ligarFiltros($('#filtros'), async () => { vendas = (await api('GET', `/vendas?de=${periodo.de}&ate=${periodo.ate}`)).vendas; }, mostrarVendas);
 }
+const cheio = (i) => i.tabela_cent ?? i.venda_cent;
 // Uma linha por item, com o desconto do pedido dividido proporcionalmente (sem perder centavos)
 function linhasDaVenda(v) {
   let resto = v.desconto_cent;
+  const ultimo = v.itens.findLastIndex((i) => i.venda_cent > 0); // bonificado não recebe desconto
   return v.itens.map((i, n) => {
     const bruto = i.venda_cent * i.qtd;
-    const d = n === v.itens.length - 1 ? resto : Math.min(resto, Math.round(v.subtotal_cent ? v.desconto_cent * bruto / v.subtotal_cent : 0));
+    const d = n === ultimo ? resto : Math.min(resto, Math.round(v.subtotal_cent ? v.desconto_cent * bruto / v.subtotal_cent : 0));
     resto -= d;
     return { v, i, liq: bruto - d };
   });
@@ -375,7 +393,7 @@ function linhasFiltradas() {
   const f = $('#filtros'), cli = semAcento(f.cliente.value.trim());
   return vendas.filter((v) => (!f.vendedor.value || v.vendedor === f.vendedor.value) && (!f.pagamento.value || v.pagamento === f.pagamento.value) &&
     (!f.status.value || v.status === f.status.value) && (!cli || semAcento(v.cliente).includes(cli)))
-    .flatMap(linhasDaVenda).filter((l) => !f.produto.value || l.i.produto_id === +f.produto.value);
+    .flatMap(linhasDaVenda).filter((l) => (!f.produto.value || l.i.produto_id === +f.produto.value) && (!f.bonus.value || l.i.bonificado === +f.bonus.value));
 }
 function agrupar(linhas, chave, nome) {
   const g = new Map();
@@ -386,15 +404,20 @@ function agrupar(linhas, chave, nome) {
   return [...g.values()].sort((a, b) => b.liq - a.liq);
 }
 function mostrarVendas() {
-  const f = $('#filtros'), L = linhasFiltradas(), ped = new Set(L.map((l) => l.v.id));
+  const f = $('#filtros'), todas = linhasFiltradas(), ped = new Set(todas.map((l) => l.v.id));
+  const L = f.status.value ? todas : todas.filter((l) => l.v.status === 'ok'); // canceladas aparecem na lista, mas não somam
+  const B = L.filter((l) => l.i.bonificado), pagos = new Set(L.filter((l) => !l.i.bonificado).map((l) => l.v.id));
   const fat = soma(L, (l) => l.liq), custo = soma(L, (l) => l.i.custo_cent * l.i.qtd);
   const grupo = (tit, col, g) => `<section class="cartao"><h2>${tit}</h2>${tabela([col, '#Itens', '#Vendido', '#Lucro'], g.map((x) => `<tr><td>${esc(x.nome)}<div class="barra" style="width:${g[0].liq > 0 ? 100 * x.liq / g[0].liq : 0}%"></div></td><td class="n">${x.qtd}</td><td class="n">${reais(x.liq)}</td><td class="n">${reais(x.liq - x.custo)}</td></tr>`), 'Sem dados.')}</section>`;
   const texto = (n) => f[n].selectedOptions[0].textContent;
-  $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}. Vendedor: ${esc(texto('vendedor'))}. Produto: ${esc(texto('produto'))}. Pagamento: ${esc(texto('pagamento'))}. Cliente: ${esc(f.cliente.value || 'Todos')}. Situação: ${esc(texto('status'))}.</p>` +
-    (L.length ? kpi([['Total vendido', reais(fat)], ['Lucro', reais(fat - custo)], ['Margem de lucro', pct((fat - custo) / fat)], ['Pedidos', ped.size], ['Valor médio por pedido', reais(Math.round(fat / ped.size))], ['Itens vendidos', soma(L, (l) => l.i.qtd)]]) +
+  $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}. Vendedor: ${esc(texto('vendedor'))}. Produto: ${esc(texto('produto'))}. Pagamento: ${esc(texto('pagamento'))}. Cliente: ${esc(f.cliente.value || 'Todos')}. Bonificação: ${esc(texto('bonus'))}. Situação: ${esc(texto('status'))}.</p>` +
+    (L.length ? kpi([['Total vendido', reais(fat)], ['Lucro', reais(fat - custo)], ['Margem de lucro', pct((fat - custo) / fat)], ['Pedidos', new Set(L.map((l) => l.v.id)).size], ['Valor médio por pedido', reais(pagos.size ? Math.round(fat / pagos.size) : 0)], ['Itens vendidos', soma(L, (l) => (l.i.bonificado ? 0 : l.i.qtd))],
+      ...(B.length ? [['Itens bonificados', soma(B, (l) => l.i.qtd)], ['Custo das bonificações', reais(soma(B, (l) => l.i.custo_cent * l.i.qtd))]] : [])]) +
     `<section class="cartao">${grafico(L)}</section><div class="duas">
      ${grupo('Por produto', 'Produto', agrupar(L, (l) => l.i.produto_id, (l) => l.i.nome))}${grupo('Por vendedor', 'Vendedor', agrupar(L, (l) => l.v.vendedor, (l) => l.v.vendedor))}
      ${grupo('Por forma de pagamento', 'Pagamento', agrupar(L, (l) => l.v.pagamento, (l) => l.v.pagamento))}${grupo('Clientes que mais compraram', 'Cliente', agrupar(L, (l) => semAcento(l.v.cliente), (l) => l.v.cliente).slice(0, 10))}</div>` : '') +
+    (B.length ? `<section class="cartao" style="margin-bottom:1rem"><h2>Bonificações</h2><p class="fraco pequeno" style="margin:-.4rem 0 .6rem">O custo delas já está descontado do lucro. Pelo preço normal, valeriam ${reais(soma(B, (l) => cheio(l.i) * l.i.qtd))}.</p>
+      ${tabela(['Data', 'Pedido', 'Quem recebeu', 'Produto', '#Qtd.', '#Custo', '#Preço normal', 'Motivo', 'Vendedor'], B.map(({ v, i }) => `<tr><td>${dataBR(v.data)}</td><td>${v.id}</td><td>${esc(v.cliente)}</td><td>${esc(i.nome)}</td><td class="n">${i.qtd}</td><td class="n">${reais(i.custo_cent * i.qtd)}</td><td class="n">${reais(cheio(i) * i.qtd)}</td><td>${esc(v.motivo_bonificacao)}</td><td>${esc(v.vendedor)}</td></tr>`), '')}</section>` : '') +
     `<section class="cartao"><h2>Pedidos</h2>${tabela(['Nº', 'Data', 'Cliente', 'Vendedor', 'Pagamento', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${v.status === 'ok' ? '' : 'cancelada'}"><td>${v.id}</td><td>${dataBR(v.data)}</td><td>${esc(v.cliente)}</td><td>${esc(v.vendedor)}</td><td>${esc(v.pagamento)}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda com estes filtros.')}</section>`;
 }
 function grafico(L) {
@@ -413,8 +436,8 @@ function verVenda(v) {
   const ok = v.status === 'ok';
   const f = janela(`<h2>Pedido nº ${v.id}${ok ? '' : ' (cancelado)'}</h2>
     <dl><dt>Data</dt><dd>${dataBR(v.data)}</dd><dt>Cliente</dt><dd>${esc(v.cliente)}</dd><dt>Vendedor</dt><dd>${esc(v.vendedor)}</dd><dt>Pagamento</dt><dd>${esc(v.pagamento)}</dd>
-    ${ok ? '' : `<dt>Cancelado porque</dt><dd>${esc(v.motivo_cancelamento)}</dd>`}</dl>
-    <table><tbody>${v.itens.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}</td><td class="n">${reais(i.venda_cent * i.qtd)}</td></tr>`).join('')}${v.desconto_cent ? `<tr><td>Desconto</td><td class="n">− ${reais(v.desconto_cent)}</td></tr>` : ''}</tbody></table>
+    ${v.motivo_bonificacao ? `<dt>Motivo da bonificação</dt><dd>${esc(v.motivo_bonificacao)}</dd>` : ''}${ok ? '' : `<dt>Cancelado porque</dt><dd>${esc(v.motivo_cancelamento)}</dd>`}</dl>
+    <table><tbody>${v.itens.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}</td>${i.bonificado ? '<td class="n baixo">Bonificação</td>' : `<td class="n">${reais(i.venda_cent * i.qtd)}</td>`}</tr>`).join('')}${v.desconto_cent ? `<tr><td>Desconto</td><td class="n">− ${reais(v.desconto_cent)}</td></tr>` : ''}</tbody></table>
     <div class="total"><span>Total</span><strong class="num">${reais(v.total_cent)}</strong></div>
     ${ok ? '<label class="motivo" hidden>Motivo do cancelamento <input name="motivo" maxlength="200"></label>' : ''}
     <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${ok ? '<button class="perigo">Cancelar pedido</button>' : ''}</div>`, async (f) => {
@@ -462,7 +485,7 @@ function lerMedida(v, nome) {
 }
 function excluir(p) {
   janela(`<h2>Excluir este produto?</h2><p style="margin:0"><b>${esc(p.nome)}</b> (código ${p.codigo}) será apagado, junto com a foto e as entradas e saídas dele${p.estoque ? `, inclusive as ${p.estoque} peças em estoque` : ''}. Não dá para desfazer.</p>
-    <p class="fraco pequeno" style="margin:0">Só é possível porque ele nunca foi vendido.</p><p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Voltar</button><button class="perigo">Sim, excluir</button></div>`, async () => {
+    <p class="fraco pequeno" style="margin:0">Só é possível porque ele nunca foi vendido nem bonificado.</p><p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Voltar</button><button class="perigo">Sim, excluir</button></div>`, async () => {
     await api('POST', `/produtos/${p.id}/excluir`, {});
     avisar(`${p.nome} foi excluído.`); navegar();
   });
@@ -525,7 +548,7 @@ function movimentar(id) {
   if (!lista.length) { avisar('Cadastre um produto primeiro.'); return; }
   const f = janela(`<h2>Movimentar estoque</h2>
     <label>Produto <select name="produto">${lista.map((p) => `<option value="${p.id}" ${p.id === id ? 'selected' : ''}>${p.codigo} - ${esc(p.nome)} (saldo ${p.estoque})</option>`).join('')}</select></label>
-    <label>O que aconteceu <select name="tipo"><option value="entrada">Entrada: produzi ou recebi peças</option><option value="saida">Saída sem venda: perda, brinde, uso próprio</option><option value="contagem">Contagem: corrigir o saldo</option></select></label>
+    <label>O que aconteceu <select name="tipo"><option value="entrada">Entrada: produzi ou recebi peças</option><option value="saida">Saída sem venda: perda, uso próprio</option><option value="contagem">Contagem: corrigir o saldo</option></select></label>
     <label><span id="rot">Quantidade que entrou</span> <input name="qtd" inputmode="numeric" required></label>
     <label>Data <input type="date" name="data" value="${hoje()}" required></label>
     <label>Observação (opcional) <input name="motivo" maxlength="200"></label>${acoes('Gravar')}`, async (f) => {
@@ -570,7 +593,7 @@ function importar() {
 
 // ---------- movimentos ----------
 let movs = [];
-const TIPOS = { entrada: 'Entrada', saida: 'Saída', ajuste: 'Contagem', venda: 'Venda', cancelamento: 'Venda cancelada' };
+const TIPOS = { entrada: 'Entrada', saida: 'Saída', ajuste: 'Contagem', venda: 'Venda', bonificacao: 'Bonificação', cancelamento: 'Venda cancelada' };
 function telaMovimentos() {
   $('#tela').innerHTML = `<div class="topo"><h1>Entradas e saídas</h1>${botoesRelatorio}</div>
   <form id="filtros" class="cartao grade nao-imprimir">${camposPeriodo()}<label>Produto <select name="produto">${produtosOpc()}</select></label>

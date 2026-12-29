@@ -71,6 +71,7 @@ const TABELAS = [
     status TEXT NOT NULL DEFAULT 'aberto',
     dados TEXT NOT NULL,
     criado_em TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS esquema (id INTEGER PRIMARY KEY CHECK (id = 1), versao INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS imagens (produto_id INTEGER PRIMARY KEY, imagem TEXT NOT NULL, mini TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_itens_produto ON venda_itens (produto_id)`,
   `CREATE TABLE IF NOT EXISTS acessos (vendedor TEXT PRIMARY KEY, codigo_hash TEXT NOT NULL UNIQUE, criado_em TEXT NOT NULL)`,
@@ -81,18 +82,30 @@ const TABELAS = [
 ];
 
 // Colunas criadas depois da primeira versão. Só acrescenta: nunca apaga dados.
-const COLUNAS_NOVAS = { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT' };
+const COLUNAS_NOVAS = {
+  produtos: { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT' },
+  vendas: { motivo_bonificacao: 'TEXT' },
+  venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER' }, // tabela_cent: preço normal do item bonificado
+};
+const VERSAO_BANCO = 3; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
+  try {
+    const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
+    if (v && v.versao >= VERSAO_BANCO) return;
+  } catch (e) { if (!falhou(e, 'no such table')) throw e; }
   await env.DB.batch(TABELAS.map((s) => env.DB.prepare(s)));
-  const { results } = await env.DB.prepare('PRAGMA table_info(produtos)').all();
-  const tem = new Set(results.map((c) => c.name));
-  for (const [nome, tipo] of Object.entries(COLUNAS_NOVAS)) {
-    if (tem.has(nome)) continue;
-    const cmds = [env.DB.prepare(`ALTER TABLE produtos ADD COLUMN ${nome} ${tipo}`)];
-    // o antigo "Inativo" vira data fim
-    if (nome === 'data_fim') cmds.push(env.DB.prepare("UPDATE produtos SET data_fim = date('now', '-3 hours') WHERE ativo = 0"));
-    try { await env.DB.batch(cmds); } catch (e) { if (!falhou(e, 'duplicate column')) throw e; } // outro acesso criou ao mesmo tempo
+  for (const [tabela, colunas] of Object.entries(COLUNAS_NOVAS)) {
+    const { results } = await env.DB.prepare(`PRAGMA table_info(${tabela})`).all();
+    const tem = new Set(results.map((c) => c.name));
+    for (const [nome, tipo] of Object.entries(colunas)) {
+      if (tem.has(nome)) continue;
+      const cmds = [env.DB.prepare(`ALTER TABLE ${tabela} ADD COLUMN ${nome} ${tipo}`)];
+      // o antigo "Inativo" vira data fim
+      if (nome === 'data_fim') cmds.push(env.DB.prepare("UPDATE produtos SET data_fim = date('now', '-3 hours') WHERE ativo = 0"));
+      try { await env.DB.batch(cmds); } catch (e) { if (!falhou(e, 'duplicate column')) throw e; } // outro acesso criou ao mesmo tempo
+    }
   }
+  await env.DB.prepare('INSERT INTO esquema (id, versao) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET versao = excluded.versao').bind(VERSAO_BANCO).run();
 }
 
 class Erro extends Error {
@@ -333,50 +346,64 @@ async function vendaPorChave(env, chave) {
   const v = await env.DB.prepare('SELECT id, total_cent FROM vendas WHERE chave = ?').bind(chave).first();
   return v && { ok: true, id: v.id, total_cent: v.total_cent };
 }
-async function criarVenda(env, c) {
+async function criarVenda(env, c, gestor) {
   const chave = texto(c.chave, 'chave', 64);
   const repetida = await vendaPorChave(env, chave); // reenvio por queda de internet
   if (repetida) return repetida;
 
   const vendedor = escolha(c.vendedor, VENDEDORES, 'vendedor');
-  const pagamento = escolha(c.pagamento, PAGAMENTOS, 'forma de pagamento');
   const cliente = texto(c.cliente, 'nome do cliente', 120);
   const data = dataValida(c.data);
   if (!Array.isArray(c.itens) || !c.itens.length || c.itens.length > 40) throw new Erro(400, 'Adicione de 1 a 40 produtos ao pedido.');
 
+  // qtd é o total de peças; bonus é quantas delas saem de graça
   const itens = new Map();
   for (const i of c.itens) {
-    const id = inteiro(i.produto_id, 'Produto', 1);
-    itens.set(id, (itens.get(id) || 0) + inteiro(i.qtd, 'Quantidade', 1, 100000));
+    const id = inteiro(i.produto_id, 'Produto', 1), a = itens.get(id) || { qtd: 0, bonus: 0 };
+    const qtd = inteiro(i.qtd, 'Quantidade', 1, 100000);
+    itens.set(id, { qtd: a.qtd + qtd, bonus: a.bonus + inteiro(i.bonus ?? 0, 'Quantidade bonificada', 0, qtd) });
   }
+  const todos = [...itens.values()], temBonus = todos.some((i) => i.bonus), tudoBonus = todos.every((i) => i.bonus === i.qtd);
+  if (temBonus && !gestor) throw new Erro(403, 'Só a gestão pode bonificar produtos.');
+  const motivo = temBonus ? texto(c.motivo_bonificacao, 'motivo da bonificação', 200) : null;
+  const pagamento = tudoBonus ? 'Bonificação' : escolha(c.pagamento, PAGAMENTOS, 'forma de pagamento');
+
   const ids = [...itens.keys()];
   const { results } = await env.DB.prepare(`SELECT * FROM produtos WHERE (data_fim IS NULL OR data_fim > ?) AND id IN (${ids.map(() => '?').join(',')})`).bind(data, ...ids).all();
   if (results.length !== ids.length) throw new Erro(409, 'Um dos produtos não está mais disponível. Atualize a tela.');
 
   let subtotal = 0, custo = 0;
+  const linhas = []; // um produto pode ter duas linhas: a paga e a bonificada
   for (const p of results) {
-    const q = itens.get(p.id);
-    if (p.estoque < q) throw new Erro(409, `Estoque insuficiente: ${p.nome} tem ${p.estoque}.`);
-    subtotal += p.venda_cent * q;
-    custo += p.custo_cent * q;
+    const { qtd, bonus } = itens.get(p.id), pagas = qtd - bonus;
+    if (p.estoque < qtd) throw new Erro(409, `Estoque insuficiente: ${p.nome} tem ${p.estoque}.`);
+    subtotal += p.venda_cent * pagas;
+    custo += p.custo_cent * qtd;
+    const base = { id: p.id, codigo: p.codigo, nome: p.nome, custo: p.custo_cent, tabela: p.venda_cent };
+    // depois: peças do mesmo produto que ainda saem na linha seguinte (para o saldo do histórico)
+    if (pagas) linhas.push({ ...base, q: pagas, venda: p.venda_cent, bonus: 0, depois: bonus });
+    if (bonus) linhas.push({ ...base, q: bonus, venda: 0, bonus: 1, depois: 0 });
   }
   const desconto = inteiro(c.desconto_cent ?? 0, 'Desconto', 0, subtotal);
   const total = subtotal - desconto;
   if (total !== c.total_cent) throw new Erro(409, 'O preço de um produto mudou. Confira o pedido e confirme de novo.');
 
-  const t = agora();
-  const cmds = [env.DB.prepare(`INSERT INTO vendas (chave, vendedor, cliente, data, pagamento, subtotal_cent, desconto_cent, total_cent, custo_cent, criado_em)
-    VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(chave, vendedor, cliente, data, pagamento, subtotal, desconto, total, custo, t)];
-  for (const p of results) {
-    const q = itens.get(p.id);
-    cmds.push(
-      env.DB.prepare('UPDATE produtos SET estoque = estoque - ? WHERE id = ?').bind(q, p.id),
-      env.DB.prepare(`INSERT INTO venda_itens (venda_id, produto_id, codigo, nome, qtd, venda_cent, custo_cent)
-        SELECT id, ?, ?, ?, ?, ?, ? FROM vendas WHERE chave = ?`).bind(p.id, p.codigo, p.nome, q, p.venda_cent, p.custo_cent, chave),
-      env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, venda_id, data, criado_em)
-        SELECT p.id, 'venda', ?, p.estoque, ?, v.id, ?, ? FROM produtos p, vendas v WHERE p.id = ? AND v.chave = ?`)
-        .bind(-q, cliente, data, t, p.id, chave));
-  }
+  const t = agora(), j = JSON.stringify(linhas), x = (k) => `json_extract(j.value, '$.${k}')`;
+  // Poucos comandos, qualquer que seja o número de itens: o plano gratuito limita as consultas por acesso.
+  const cmds = [
+    env.DB.prepare(`INSERT INTO vendas (chave, vendedor, cliente, data, pagamento, subtotal_cent, desconto_cent, total_cent, custo_cent, motivo_bonificacao, criado_em)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(chave, vendedor, cliente, data, pagamento, subtotal, desconto, total, custo, motivo, t),
+    env.DB.prepare(`UPDATE produtos SET estoque = estoque - (SELECT SUM(${x('q')}) FROM json_each(?) j WHERE ${x('id')} = produtos.id)
+      WHERE id IN (SELECT ${x('id')} FROM json_each(?) j)`).bind(j, j),
+    env.DB.prepare(`INSERT INTO venda_itens (venda_id, produto_id, codigo, nome, qtd, venda_cent, custo_cent, bonificado, tabela_cent)
+      SELECT v.id, ${x('id')}, ${x('codigo')}, ${x('nome')}, ${x('q')}, ${x('venda')}, ${x('custo')}, ${x('bonus')}, ${x('tabela')}
+      FROM json_each(?) j JOIN vendas v ON v.chave = ? ORDER BY j.key`).bind(j, chave),
+    env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, venda_id, data, criado_em)
+      SELECT p.id, CASE ${x('bonus')} WHEN 1 THEN 'bonificacao' ELSE 'venda' END, -${x('q')}, p.estoque + ${x('depois')},
+        CASE ${x('bonus')} WHEN 1 THEN ? ELSE ? END, v.id, ?, ?
+      FROM json_each(?) j JOIN produtos p ON p.id = ${x('id')} JOIN vendas v ON v.chave = ? ORDER BY j.key`)
+      .bind(`${cliente}: ${motivo}`, cliente, data, t, j, chave),
+  ];
   // O batch é uma transação: ou grava tudo, ou nada.
   try { await env.DB.batch(cmds); } catch (e) {
     if (falhou(e, 'CHECK')) throw new Erro(409, 'O estoque mudou agora há pouco e não é mais suficiente. Confira o pedido.');
@@ -391,19 +418,16 @@ async function cancelarVenda(env, id, c) {
   const v = await env.DB.prepare('SELECT status FROM vendas WHERE id = ?').bind(id).first();
   if (!v) throw new Erro(404, 'Pedido não encontrado.');
   if (v.status !== 'ok') throw new Erro(409, 'Este pedido já foi cancelado.');
-  const { results } = await env.DB.prepare('SELECT produto_id, qtd FROM venda_itens WHERE venda_id = ?').bind(id).all();
-  const t = agora();
-  const cmds = [];
   // Tudo depende de o pedido ainda estar 'ok', para nunca devolver o estoque duas vezes.
-  for (const i of results) {
-    cmds.push(
-      env.DB.prepare(`UPDATE produtos SET estoque = estoque + ? WHERE id = ? AND EXISTS (SELECT 1 FROM vendas WHERE id = ? AND status = 'ok')`).bind(i.qtd, i.produto_id, id),
-      env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, venda_id, data, criado_em)
-        SELECT p.id, 'cancelamento', ?, p.estoque, ?, v.id, ?, ? FROM produtos p, vendas v WHERE p.id = ? AND v.id = ? AND v.status = 'ok'`)
-        .bind(i.qtd, motivo, data, t, i.produto_id, id));
-  }
-  cmds.push(env.DB.prepare(`UPDATE vendas SET status = 'cancelada', motivo_cancelamento = ? WHERE id = ? AND status = 'ok'`).bind(motivo, id));
-  await env.DB.batch(cmds);
+  const aindaOk = "EXISTS (SELECT 1 FROM vendas WHERE id = ? AND status = 'ok')";
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE produtos SET estoque = estoque + (SELECT SUM(qtd) FROM venda_itens WHERE venda_id = ? AND produto_id = produtos.id)
+      WHERE id IN (SELECT produto_id FROM venda_itens WHERE venda_id = ?) AND ${aindaOk}`).bind(id, id, id),
+    env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, venda_id, data, criado_em)
+      SELECT p.id, 'cancelamento', SUM(i.qtd), p.estoque, ?, i.venda_id, ?, ? FROM venda_itens i JOIN produtos p ON p.id = i.produto_id
+      WHERE i.venda_id = ? AND ${aindaOk} GROUP BY p.id`).bind(motivo, data, agora(), id, id),
+    env.DB.prepare(`UPDATE vendas SET status = 'cancelada', motivo_cancelamento = ? WHERE id = ? AND status = 'ok'`).bind(motivo, id),
+  ]);
   return { ok: true };
 }
 async function listarVendas(env, q) {
@@ -484,7 +508,7 @@ async function rotear(req, env) {
   if ((m = /^GET \/produtos\/(\d+)\/imagem$/.exec(rota))) return verImagem(env, +m[1]);
   if (!quem.gestor) {
     if (rota === 'GET /inicio') return inicioVendedor(env, quem.vendedor);
-    if (rota === 'POST /vendas') return criarVenda(env, { ...corpo, vendedor: quem.vendedor, desconto_cent: 0 });
+    if (rota === 'POST /vendas') return criarVenda(env, { ...corpo, vendedor: quem.vendedor, desconto_cent: 0 }, false);
     throw new Erro(403, 'Esta área é só para a gestão.');
   }
   if (rota === 'GET /acessos') return listarAcessos(env);
@@ -497,7 +521,7 @@ async function rotear(req, env) {
   if ((m = /^POST \/produtos\/(\d+)\/excluir$/.exec(rota))) return excluirProduto(env, +m[1]);
   if (rota === 'POST /movimentos') return movimentar(env, corpo);
   if (rota === 'GET /movimentos') return listarMovimentos(env, url.searchParams);
-  if (rota === 'POST /vendas') return criarVenda(env, corpo);
+  if (rota === 'POST /vendas') return criarVenda(env, corpo, true);
   if (rota === 'GET /vendas') return listarVendas(env, url.searchParams);
   if ((m = /^POST \/vendas\/(\d+)\/cancelar$/.exec(rota))) return cancelarVenda(env, +m[1], corpo);
   if (rota === 'PUT /config') return salvarConfig(env, corpo);

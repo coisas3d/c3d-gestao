@@ -105,6 +105,8 @@ details>summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;alig
 details>summary::before{content:'+';font-size:1.3rem;width:1rem}details[open]>summary::before{content:'−'}
 details .pilha{padding-top:.5rem}
 .largo{grid-column:1/-1}
+.bonificar{justify-self:start;min-height:36px;padding:.2rem 0;color:var(--laranja-tx);text-decoration:underline}
+.bonus{display:flex;flex-wrap:wrap;gap:.4rem .7rem;align-items:center;border-left:4px solid var(--laranja);padding-left:.7rem}.bonus label{display:flex;align-items:center;gap:.5rem}.bonus input{width:70px;margin:0;text-align:center;padding:.3rem}
 @media(max-width:760px){
  .preco{position:static}
  .venda{grid-template-columns:minmax(0,1fr)}.lista{max-height:320px}
