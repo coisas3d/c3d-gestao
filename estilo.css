@@ -90,6 +90,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:.3rem 1rem;margin:0}dt{color:
 #aviso{position:fixed;width:max-content;left:50%;bottom:1.25rem;transform:translateX(-50%);background:#111;color:#fff;padding:.75rem 1.1rem;border-radius:8px;max-width:calc(100vw - 2rem);z-index:20;border-left:5px solid var(--laranja)}
 #aviso:empty{display:none}
 .so-impressao{display:none}
+.busca-ordem{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:.75rem}
 /* calculadora */
 .preco{background:#111;color:#fff;border:0;position:sticky;top:76px}
 .preco h2,.preco label{color:#fff}.preco .fraco{color:#bdb8b2}

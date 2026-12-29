@@ -180,13 +180,13 @@ const classeSaldo = (p, s = p.estoque) => (s <= 0 ? 'zero' : s <= p.minimo ? 'ba
 // ---------- consulta de estoque (acesso por link) ----------
 function telaConsulta() {
   $('#tela').onclick = null;
-  $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1></div><section class="cartao"><input id="busca" type="search" placeholder="Buscar por código ou nome" aria-label="Buscar produto"><div id="res"></div></section>`;
+  $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1></div><section class="cartao"><div class="busca-ordem"><label>Buscar <input id="busca" type="search" placeholder="Código ou nome"></label>${campoOrdem()}</div><div id="res"></div></section>`;
   const mostrar = () => {
     const t = semAcento($('#busca').value.trim());
-    $('#res').innerHTML = tabela(['', 'Produto', '#Preço', '#Saldo'], E.produtos.filter((p) => aVenda(p)).filter((p) => !t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))
+    $('#res').innerHTML = tabela(['', 'Produto', '#Preço', '#Saldo'], ordenar(E.produtos.filter((p) => aVenda(p) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))))
       .map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${esc(p.nome)}<br><span class="fraco pequeno">Cód. ${p.codigo}${tamanho(p) ? `<br>${tamanho(p)}` : ''}</span></td><td class="n">${p.venda_cent ? reais(p.venda_cent) : '--'}</td><td class="n"><b class="${p.estoque ? '' : 'zero'}">${p.estoque || 'Zerado'}</b></td></tr>`), 'Nenhum produto encontrado.');
   };
-  $('#busca').oninput = mostrar; mostrar();
+  $('#busca').oninput = mostrar; $('[name=ordem]').onchange = (ev) => { mudarOrdem(ev.target.value); mostrar(); }; mostrar();
 }
 
 // ---------- vender ----------
@@ -198,7 +198,7 @@ function telaVender() {
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="venda">
     <section class="cartao"><h2>Produtos em estoque</h2>
-      <input id="busca" type="search" placeholder="Buscar por código ou nome" aria-label="Buscar produto">
+      <div class="busca-ordem"><label>Buscar <input id="busca" type="search" placeholder="Código ou nome"></label>${campoOrdem()}</div>
       <ul class="lista" id="lista"></ul></section>
     <form id="f-venda" class="cartao pilha" novalidate>
       <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedor ? [E.vendedor] : E.vendedores, pedido.vendedor)}</fieldset>
@@ -222,6 +222,7 @@ function telaVender() {
   };
   f.onsubmit = (ev) => { ev.preventDefault(); conferirPedido(); };
   $('#busca').oninput = listarParaVenda;
+  $('[name=ordem]').onchange = (ev) => { mudarOrdem(ev.target.value); listarParaVenda(); $('#lista').scrollTop = 0; };
   $('#lista').onclick = (ev) => {
     const b = ev.target.closest('button'); if (!b) return;
     mudarQtd(+b.dataset.id, (pedido.itens.get(+b.dataset.id) || 0) + 1);
@@ -259,7 +260,7 @@ function mudarBonus(id, b) { // quantas peças do item saem de graça
 }
 function listarParaVenda() {
   const t = semAcento($('#busca').value.trim());
-  const l = E.produtos.filter((p) => aVenda(p, pedido.data || hoje()) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t)));
+  const l = ordenar(E.produtos.filter((p) => aVenda(p, pedido.data || hoje()) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))));
   $('#lista').innerHTML = l.map((p) => {
     const s = p.estoque - (pedido.itens.get(p.id) || 0);
     return `<li><button type="button" data-id="${p.id}" ${s < 1 || !p.venda_cent ? 'disabled' : ''}>${foto(p)}<b>${esc(p.nome)}</b><b class="num dir">${reais(p.venda_cent)}</b>
@@ -454,8 +455,8 @@ function verVenda(v) {
 function telaEstoque() {
   $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1><button id="novo" class="principal nao-imprimir">Cadastrar produto</button><button id="mov" class="nao-imprimir">Entrada ou saída</button><button id="importar" class="nao-imprimir">Importar planilha</button>${botoesRelatorio}</div>
   <form id="filtros" class="cartao grade nao-imprimir"><label>Buscar <input type="search" name="busca" placeholder="Código ou nome"></label>
-  <label>Mostrar <select name="ver"><option value="ativos">À venda</option><option value="baixo">Estoque baixo ou zerado</option><option value="fim">Com data fim</option><option value="">Todos</option></select></label></form><div id="res"></div>`;
-  $('#filtros').oninput = mostrarEstoque; $('#filtros').onsubmit = (ev) => ev.preventDefault();
+  <label>Mostrar <select name="ver"><option value="ativos">À venda</option><option value="baixo">Estoque baixo ou zerado</option><option value="fim">Com data fim</option><option value="">Todos</option></select></label>${campoOrdem()}</form><div id="res"></div>`;
+  $('#filtros').oninput = (ev) => { if (ev.target.name === 'ordem') mudarOrdem(ev.target.value); mostrarEstoque(); }; $('#filtros').onsubmit = (ev) => ev.preventDefault();
   $('#novo').onclick = () => editarProduto(); $('#mov').onclick = () => movimentar(); $('#importar').onclick = importar;
   $('#imprimir').onclick = () => print();
   $('#csv').onclick = () => baixarCSV(`estoque_${hoje()}.csv`, [['Código', 'Nome', 'Custo', 'Venda', 'Quantidade', 'Mínimo', 'Altura (cm)', 'Largura (cm)', 'Profundidade (cm)', 'Data fim', 'Total em custo', 'Total em venda'],
@@ -469,13 +470,23 @@ function telaEstoque() {
 }
 function estoqueFiltrado() {
   const f = $('#filtros'), t = semAcento(f.busca.value.trim()), ver = f.ver.value;
-  return E.produtos.filter((p) => (ver === 'fim' ? p.data_fim : !ver || aVenda(p)) && (ver !== 'baixo' || p.estoque <= p.minimo) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t)));
+  return ordenar(E.produtos.filter((p) => (ver === 'fim' ? p.data_fim : !ver || aVenda(p)) && (ver !== 'baixo' || p.estoque <= p.minimo) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))));
 }
 function mostrarEstoque() {
   const l = estoqueFiltrado(), c = soma(l, (p) => p.custo_cent * p.estoque), v = soma(l, (p) => p.venda_cent * p.estoque);
   $('#res').innerHTML = `<p class="so-impressao">Posição em ${dataBR(hoje())}</p>` + kpi([['Produtos', l.length], ['Peças em estoque', soma(l, (p) => p.estoque)], ['Valor em custo', reais(c)], ['Valor em venda', reais(v)], ['Baixo ou zerado', l.filter((p) => p.estoque <= p.minimo).length]]) +
     `<section class="cartao">${tabela(['', 'Código', 'Produto', '#Custo', '#Venda', '#Margem', '#Saldo', ''], l.map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${p.codigo}</td><td>${esc(p.nome)}${tamanho(p) ? `<br><span class="fraco pequeno">${tamanho(p)}</span>` : ''}${p.data_fim ? `<br><span class="zero pequeno">${aVenda(p) ? 'Sai de venda em' : 'Fora de venda desde'} ${dataBR(p.data_fim)}</span>` : ''}</td><td class="n">${reais(p.custo_cent)}</td><td class="n">${reais(p.venda_cent)}</td><td class="n">${pct((p.venda_cent - p.custo_cent) / p.venda_cent)}</td><td class="n"><b>${p.estoque}</b>${p.estoque <= p.minimo ? `<br><span class="pequeno ${classeSaldo(p)}">${p.estoque ? 'Baixo' : 'Zerado'}</span>` : ''}</td><td class="n"><button data-mv="${p.id}">Movimentar</button> <button data-ed="${p.id}">Editar</button> ${p.tem_venda || p.data_fim ? `<button data-fim="${p.id}">Data fim</button>` : ''}${p.tem_venda ? '' : ` <button class="perigo" data-ex="${p.id}">Excluir</button>`}</td></tr>`), 'Nenhum produto aqui.')}</section>`;
 }
+// ordem da lista de produtos: a mesma em Vender e Estoque, lembrada em cada aparelho
+const ORDENS = { az: 'Nome: A a Z', za: 'Nome: Z a A', cres: 'Código: crescente', decr: 'Código: decrescente' };
+let ordem = 'az';
+try { const o = localStorage.getItem('c3d-ordem'); if (ORDENS[o]) ordem = o; } catch { /* navegador sem armazenamento */ }
+const campoOrdem = () => `<label>Ordenar por <select name="ordem">${Object.entries(ORDENS).map(([v, n]) => `<option value="${v}" ${v === ordem ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`;
+function mudarOrdem(v) { ordem = v; try { localStorage.setItem('c3d-ordem', v); } catch { /* idem */ } }
+const ordenar = (l) => {
+  const nome = (x, y) => x.nome.localeCompare(y.nome, 'pt-BR', { numeric: true, sensitivity: 'base' }) || x.codigo - y.codigo;
+  return [...l].sort({ az: nome, za: (x, y) => nome(y, x), cres: (x, y) => x.codigo - y.codigo, decr: (x, y) => y.codigo - x.codigo }[ordem]);
+};
 const cm = (v) => (v ? String(v).replace('.', ',') : '');
 function lerMedida(v, nome) {
   const n = Number(String(v ?? '').trim().replace(',', '.'));
