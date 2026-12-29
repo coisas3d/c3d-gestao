@@ -71,7 +71,7 @@ async function abrir() {
   $('#login').hidden = true; $('#app').hidden = false;
   await navegar();
 }
-const TELAS = { vender: telaVender, vendas: telaVendas, estoque: telaEstoque, movimentos: telaMovimentos };
+const TELAS = { vender: telaVender, orcar: () => telaOrcar(), vendas: telaVendas, estoque: telaEstoque, movimentos: telaMovimentos };
 let vez = 0;
 async function navegar() {
   if (!token) return;
@@ -111,6 +111,7 @@ const classeSaldo = (p, s = p.estoque) => (s <= 0 ? 'zero' : s <= p.minimo ? 'ba
 
 // ---------- vender ----------
 function telaVender() {
+  $('#tela').onclick = null;
   $('#tela').innerHTML = `
   <div class="topo"><h1>Nova venda</h1></div>
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
@@ -366,12 +367,12 @@ function mostrarEstoque() {
 }
 function lerInteiro(v, nome) { const s = String(v).trim(); if (!/^\d+$/.test(s)) throw new Error(`${nome}: use só números inteiros.`); return Number(s); }
 function lerDinheiro(v, nome) { const c = centavos(v); if (!String(v).trim() || isNaN(c)) throw new Error(`${nome}: valor inválido.`); return c; }
-function editarProduto(p) {
+function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
   janela(`<h2>${p ? 'Editar produto' : 'Cadastrar produto'}</h2>
     <label>Código (só números) <input name="codigo" inputmode="numeric" required value="${p ? p.codigo : ''}"></label>
-    <label>Nome <input name="nome" maxlength="120" required value="${esc(p?.nome)}"></label>
-    <div class="grade"><label>Custo de produção (R$) <input name="custo" inputmode="decimal" required value="${p ? decimal(p.custo_cent) : ''}"></label>
-    <label>Valor de venda (R$) <input name="venda" inputmode="decimal" required value="${p ? decimal(p.venda_cent) : ''}"></label></div>
+    <label>Nome <input name="nome" maxlength="120" required value="${esc(p?.nome ?? ini.nome)}"></label>
+    <div class="grade"><label>Custo de produção (R$) <input name="custo" inputmode="decimal" required value="${p || ini.nome ? decimal((p || ini).custo_cent) : ''}"></label>
+    <label>Valor de venda (R$) <input name="venda" inputmode="decimal" required value="${p || ini.nome ? decimal((p || ini).venda_cent) : ''}"></label></div>
     <div class="grade">${p ? '' : '<label>Quantidade em estoque <input name="estoque" inputmode="numeric" value="0"></label>'}
     <label>Avisar quando chegar a <input name="minimo" inputmode="numeric" value="${p ? p.minimo : 0}"></label></div>
     ${p ? `<p class="fraco pequeno" style="margin:0">Saldo atual: ${p.estoque}. Para mudar, use Movimentar.</p><label>Situação <select name="ativo"><option value="1">Ativo</option><option value="" ${p.ativo ? '' : 'selected'}>Inativo (não aparece na venda)</option></select></label>` : ''}${acoes('Salvar')}`, async (f) => {
@@ -449,6 +450,8 @@ function mostrarMovs() {
     `<section class="cartao">${tabela(['Data', 'Produto', 'Tipo', '#Quantidade', '#Saldo após', 'Observação'], l.map((m) => `<tr><td>${dataBR(m.data)}</td><td>${esc(m.nome)}<br><span class="fraco pequeno">Cód. ${m.codigo}</span></td><td>${TIPOS[m.tipo]}${m.venda_id ? ` <span class="fraco">nº ${m.venda_id}</span>` : ''}</td><td class="n">${m.qtd > 0 ? '+' : '−'}${Math.abs(m.qtd)}</td><td class="n">${m.saldo}</td><td>${esc(m.motivo)}</td></tr>`), 'Nenhum movimento neste período.')}</section>`;
 }
 
-// ---------- início ----------
-if (token) abrir().catch((e) => { if (token) { $('#app').hidden = false; $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p><button onclick="location.reload()">Tentar de novo</button>`; } });
-else sair();
+// ---------- início (chamado pelo index.html depois de carregar tudo) ----------
+function iniciar() {
+  if (!token) { sair(); return; }
+  abrir().catch((e) => { if (token) { $('#app').hidden = false; $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p><button onclick="location.reload()">Tentar de novo</button>`; } });
+}

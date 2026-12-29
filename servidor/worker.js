@@ -55,6 +55,21 @@ const TABELAS = [
     venda_id INTEGER,
     data TEXT NOT NULL,
     criado_em TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS config (id INTEGER PRIMARY KEY CHECK (id = 1), dados TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS orcamentos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chave TEXT NOT NULL UNIQUE,
+    data TEXT NOT NULL,
+    validade TEXT NOT NULL,
+    vendedor TEXT NOT NULL,
+    cliente TEXT NOT NULL,
+    descricao TEXT NOT NULL,
+    qtd INTEGER NOT NULL,
+    unit_cent INTEGER NOT NULL,
+    custo_cent INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'aberto',
+    dados TEXT NOT NULL,
+    criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS erros_senha (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_vendas_data ON vendas (data)`,
   `CREATE INDEX IF NOT EXISTS i_itens_venda ON venda_itens (venda_id)`,
@@ -152,11 +167,12 @@ const falhou = (e, trecho) => String(e && e.message).includes(trecho);
 
 // ---------- produtos ----------
 async function inicio(env) {
-  const [p, c] = await env.DB.batch([
+  const [p, c, g] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM produtos ORDER BY nome COLLATE NOCASE'),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas GROUP BY cliente ORDER BY u DESC LIMIT 300'),
+    env.DB.prepare('SELECT dados FROM config WHERE id = 1'),
   ]);
-  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS };
+  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null };
 }
 async function criarProduto(env, c) {
   const d = dadosProduto(c);
@@ -309,6 +325,50 @@ async function listarVendas(env, q) {
   return { vendas: v.results };
 }
 
+// ---------- calculadora e orçamentos ----------
+function numero(v, nome, min, max) {
+  if (typeof v !== 'number' || !isFinite(v) || v < min || v > max) throw new Erro(400, `${nome}: valor inválido.`);
+  return v;
+}
+function lista(v, nome, min, max) {
+  if (!Array.isArray(v) || v.length < min || v.length > max) throw new Erro(400, `${nome}: quantidade de linhas inválida.`);
+  return v;
+}
+async function salvarConfig(env, c) {
+  const dados = {
+    hora_maquina: numero(c.hora_maquina, 'Hora de máquina', 0, 10000),
+    hora_manual: numero(c.hora_manual, 'Hora de trabalho', 0, 10000),
+    falha: numero(c.falha, 'Reserva para falhas', 0, 200),
+    lucro: numero(c.lucro, 'Lucro sobre o custo', 0, 10000),
+    arredondar: escolha(c.arredondar, ['nao', '50', '90'], 'arredondamento'),
+    validade_dias: inteiro(c.validade_dias, 'Validade', 1, 365),
+    canais: lista(c.canais, 'Canais', 1, 20).map((x) => ({ nome: texto(x?.nome, 'nome do canal', 60), taxa: numero(x.taxa, 'Taxa do canal', 0, 90), fixa: numero(x.fixa, 'Taxa fixa', 0, 10000) })),
+    filamentos: lista(c.filamentos, 'Filamentos', 1, 200).map((x) => ({ nome: texto(x?.nome, 'nome do filamento', 100), kg: numero(x.kg, 'Preço por kg', 0, 100000) })),
+    insumos: lista(c.insumos, 'Insumos', 0, 200).map((x) => ({ nome: texto(x?.nome, 'nome do insumo', 100), custo: numero(x.custo, 'Custo do insumo', 0, 100000) })),
+  };
+  await env.DB.prepare('INSERT INTO config (id, dados) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET dados = excluded.dados').bind(JSON.stringify(dados)).run();
+  return { ok: true };
+}
+async function criarOrcamento(env, c) {
+  const chave = texto(c.chave, 'chave', 64);
+  const dados = JSON.stringify(c.dados ?? {});
+  if (dados.length > 20000) throw new Erro(400, 'Orçamento muito grande.');
+  await env.DB.prepare(`INSERT INTO orcamentos (chave, data, validade, vendedor, cliente, descricao, qtd, unit_cent, custo_cent, dados, criado_em)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (chave) DO NOTHING`).bind(chave, dataValida(c.data), dataValida(c.validade),
+    escolha(c.vendedor, VENDEDORES, 'vendedor'), texto(c.cliente, 'nome do cliente', 120), texto(c.descricao, 'nome da peça', 120),
+    inteiro(c.qtd, 'Quantidade', 1, 100000), inteiro(c.unit_cent, 'Preço', 1), inteiro(c.custo_cent, 'Custo', 0), dados, agora()).run();
+  return { ok: true, id: (await env.DB.prepare('SELECT id FROM orcamentos WHERE chave = ?').bind(chave).first()).id };
+}
+async function listarOrcamentos(env) {
+  const r = await env.DB.prepare('SELECT * FROM orcamentos ORDER BY id DESC LIMIT 500').all();
+  return { orcamentos: r.results.map(({ chave, dados, ...o }) => ({ ...o, dados: JSON.parse(dados) })) };
+}
+async function mudarOrcamento(env, id, c) {
+  const r = await env.DB.prepare('UPDATE orcamentos SET status = ? WHERE id = ?').bind(escolha(c.status, ['aberto', 'aprovado', 'recusado'], 'situação'), id).run();
+  if (!r.meta.changes) throw new Erro(404, 'Orçamento não encontrado.');
+  return { ok: true };
+}
+
 // ---------- rotas ----------
 let tabelasProntas = false;
 async function rotear(req, env) {
@@ -336,6 +396,10 @@ async function rotear(req, env) {
   if (rota === 'POST /vendas') return criarVenda(env, corpo);
   if (rota === 'GET /vendas') return listarVendas(env, url.searchParams);
   if ((m = /^POST \/vendas\/(\d+)\/cancelar$/.exec(rota))) return cancelarVenda(env, +m[1], corpo);
+  if (rota === 'PUT /config') return salvarConfig(env, corpo);
+  if (rota === 'GET /orcamentos') return listarOrcamentos(env);
+  if (rota === 'POST /orcamentos') return criarOrcamento(env, corpo);
+  if ((m = /^PUT \/orcamentos\/(\d+)$/.exec(rota))) return mudarOrcamento(env, +m[1], corpo);
   throw new Erro(404, 'Endereço não encontrado.');
 }
 
