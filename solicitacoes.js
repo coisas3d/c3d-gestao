@@ -119,7 +119,7 @@ async function enviarSolicitacao(f) {
     // a chave evita solicitação repetida se a internet cair no envio
     if (!sol.chave) sol.chave = crypto.randomUUID();
     b.disabled = true; b.textContent = 'Enviando...';
-    const r = await api('POST', '/solicitacoes', { chave: sol.chave, data: hoje(), vendedor: sol.vendedor, cliente: sol.cliente.trim(), observacao: sol.observacao, pecas, catalogo: sol.catalogo.map((c) => ({ produto_id: +c.id, qtd: lerInteiro(c.qtd, 'Quantidade') })) });
+    const r = await api('POST', '/solicitacoes', { chave: sol.chave, data: hoje(), vendedor: sol.vendedor, cliente: sol.cliente.trim(), observacao: sol.observacao, pecas, catalogo: sol.catalogo.map((c) => ({ produto_id: +c.id, qtd: lerInteiro(c.qtd, 'Quantidade') })) }, 90000);
     const msg = `Oi, Jellison! Enviei a solicitação de orçamento nº ${r.id} para ${sol.cliente.trim()}: ${pecas.map((p) => `${p.qtd} × ${p.nome.trim()}`).join(', ')}.`;
     sol = solNova(); scrollTo(0, 0);
     await navegar();
@@ -204,7 +204,7 @@ async function responder(f, id, pronto) {
     itens.push({ id: +d.dataset.item, custo_cent: dinheiro('custo', 'Custo'), venda_cent: dinheiro('venda', 'Preço'), altura: lerMedida(v('altura'), 'Altura'), largura: lerMedida(v('largura'), 'Largura'), espessura: lerMedida(v('espessura'), 'Profundidade'), ...(arq ? { imagem: await prepararFoto(arq) } : {}) });
   }
   if (pronto && itens.some((i) => i.venda_cent < i.custo_cent) && !f.dataset.ciente) { f.dataset.ciente = '1'; throw new Error('Atenção: há preço menor que o custo. Se é isso mesmo, clique de novo.'); }
-  await api('PUT', `/solicitacoes/${id}/resposta`, { itens, pronto, entrega_prevista: f.entrega.value || null, validade: f.validade.value || null, recado: f.recado.value });
+  await api('PUT', `/solicitacoes/${id}/resposta`, { itens, pronto, entrega_prevista: f.entrega.value || null, validade: f.validade.value || null, recado: f.recado.value }, 90000);
 }
 // chamado pela calculadora: leva custo e preço de volta para a solicitação
 async function usarNaSolicitacao(custo_cent, venda_cent) {
@@ -214,15 +214,20 @@ async function usarNaSolicitacao(custo_cent, venda_cent) {
   await navegar(); verSolicitacao(id);
 }
 function converter(s) {
-  const total = totalSol(s), pecas = s.itens.filter((i) => !i.produto_id), cat = new Map();
+  const pecas = s.itens.filter((i) => !i.produto_id), cat = new Map();
   for (const i of s.itens) if (i.produto_id) cat.set(i.produto_id, (cat.get(i.produto_id) || 0) + i.qtd);
-  const falta = [...cat].map(([id, q]) => { const p = E.produtos.find((x) => x.id === id); return p ? faltam(p, q) : 0; });
+  const falta = () => [...cat].map(([id, q]) => { const p = E.produtos.find((x) => x.id === id); return p ? faltam(p, q) : 0; });
   janela(`<h2>Transformar em pedido?</h2><dl><dt>Cliente</dt><dd>${esc(s.cliente)}</dd><dt>Vendedor</dt><dd>${esc(s.vendedor)}</dd><dt>Entrega prevista</dt><dd>${s.entrega_prevista ? dataBR(s.entrega_prevista) : 'A definir'}</dd></dl>
-    <table><tbody>${s.itens.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}</td><td class="n">${reais((i.venda_cent || 0) * i.qtd)}</td></tr>`).join('')}</tbody></table><div class="total"><span>Total</span><strong class="num">${reais(total)}</strong></div>
+    <table><tbody>${s.itens.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}</td><td class="n">${reais((i.venda_cent || 0) * i.qtd)}</td></tr>`).join('')}</tbody></table><div class="total"><span>Total</span><strong class="num" id="tot-sol">${reais(totalSol(s))}</strong></div>
     <fieldset><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, '')}</fieldset><label>Observação (opcional) <textarea name="observacao" rows="2" maxlength="1000">${esc(s.observacao)}</textarea></label>
     <div class="alerta-prod">${AVISO}</div>${acoes('Sim, confirmar')}`, async (f) => {
     const pagamento = $('[name=pagamento]:checked', f)?.value; if (!pagamento) throw new Error('Escolha a forma de pagamento.');
-    const r = await api('POST', `/solicitacoes/${s.id}/converter`, { data: hoje(), pagamento, observacao: f.observacao.value, total_cent: total, a_produzir: soma(pecas, (i) => i.qtd) + soma(falta, (x) => x) });
+    let r;
+    try { r = await api('POST', `/solicitacoes/${s.id}/converter`, { data: hoje(), pagamento, observacao: f.observacao.value, total_cent: totalSol(s), a_produzir: soma(pecas, (i) => i.qtd) + soma(falta(), (x) => x) }); } catch (e) {
+      // saldo ou preço mudou: atualiza, para a pessoa conferir e confirmar de novo
+      try { await recarregar(); s = await api('GET', `/solicitacoes/${s.id}`); $('#tot-sol', f).textContent = reais(totalSol(s)); } catch { /* sem internet: tenta de novo com o que tem */ }
+      throw e;
+    }
     avisar(`Pedido nº ${r.id} gravado e na fila de produção.`); navegar();
   });
 }

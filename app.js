@@ -52,7 +52,7 @@ $('#conta').innerHTML = `${traco('<circle cx="12" cy="8" r="4"/><path d="M4.5 20
 })();
 let E = { produtos: [], clientes: [], vendedores: [], pagamentos: [] };
 let pedido = pedidoNovo();
-function pedidoNovo() { return { vendedor: '', cliente: '', data: hoje(), pagamento: '', desconto: '', motivo: '', observacao: '', itens: new Map(), bonus: new Map(), chave: '' }; }
+function pedidoNovo() { return { vendedor: '', cliente: '', data: hoje(), pagamento: '', desconto: '', motivo: '', observacao: '', dataEscolhida: false, itens: new Map(), bonus: new Map(), chave: '' }; }
 
 // Lê "1.234,56", "12,5" ou "12.5" e devolve centavos (NaN se inválido)
 function centavos(v) {
@@ -104,12 +104,12 @@ const tamanho = (p) => { // Altura x Largura x Profundidade (a coluna no banco s
 function esquecer() { if (guarda.ler() === token) guarda.por(''); token = ''; }
 function sair() {
   esquecer();
-  if ($('#dlg').open) $('#dlg').close();
+  $$('dialog[open]').reverse().forEach((d) => d.close());
   $('#app').hidden = true; $('#login').hidden = false; $('#tela').innerHTML = '';
 }
 function linkInvalido() {
   esquecer();
-  if ($('#dlg').open) $('#dlg').close();
+  $$('dialog[open]').reverse().forEach((d) => d.close());
   $('#login').hidden = true; $('#app').hidden = false; $('header').hidden = true;
   $('#tela').innerHTML = '<div class="cartao"><h1>Seu link não vale mais</h1><p>Peça um link novo ao Jellison ou à Jordania.</p></div>';
 }
@@ -180,6 +180,12 @@ async function navegar() {
   } catch (e) { if (token && minha === vez) $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
 }
 addEventListener('hashchange', navegar);
+// aplicativo que ficou aberto em segundo plano: ao voltar, busca saldos, preços e a data de hoje
+let saiuEm = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) saiuEm = Date.now();
+  else if (token && saiuEm && (Date.now() - saiuEm > 6e5 || iso(new Date(saiuEm)) !== hoje()) && !$('dialog[open]') && !$('#app').hidden) navegar();
+});
 
 // ---------- janela de diálogo ----------
 function janela(html, aoEnviar) {
@@ -218,7 +224,10 @@ function telaConsulta() {
 }
 
 // ---------- vender ----------
+// a data só fica diferente de hoje se a pessoa escolheu: o aplicativo pode passar a noite aberto
+function acertarData() { if (!pedido.dataEscolhida && pedido.data !== hoje()) { pedido.data = hoje(); const c = $('#f-venda [name=data]'); if (c) c.value = pedido.data; } }
 function telaVender() {
+  acertarData();
   if (E.vendedor) pedido.vendedor = E.vendedor;
   $('#tela').onclick = null;
   $('#tela').innerHTML = `
@@ -248,6 +257,7 @@ function telaVender() {
   f.oninput = (ev) => {
     if (['vendedor', 'cliente', 'data', 'pagamento', 'desconto', 'motivo', 'observacao'].includes(ev.target.name)) pedido[ev.target.name] = ev.target.value;
     if (ev.target.name === 'desconto') mostrarTotal();
+    if (ev.target.name === 'data') pedido.dataEscolhida = pedido.data !== hoje();
     if (ev.target.name === 'data' && pedido.data) { conferirItens(); listarParaVenda(); mostrarCarrinho(); }
   };
   f.onsubmit = (ev) => { ev.preventDefault(); conferirPedido(); };
@@ -325,7 +335,7 @@ function mostrarCarrinho() {
 }
 function conferirPedido() {
   const erro = $('#f-venda .erro'), t = totais();
-  pedido.cliente = pedido.cliente.trim();
+  pedido.cliente = pedido.cliente.trim(); acertarData();
   const falta = !pedido.vendedor ? 'Escolha o vendedor.' : !pedido.cliente ? 'Informe o nome do cliente.' : !pedido.data ? 'Informe a data da venda.'
     : !pedido.itens.size ? 'Adicione pelo menos um produto.' : pedido.bonus.size && !pedido.motivo.trim() ? 'Informe o motivo da bonificação.' : !pedido.pagamento && !soBonus() ? 'Escolha a forma de pagamento.'
       : isNaN(t.desc) ? 'Desconto inválido.' : t.total < 0 ? 'O desconto é maior que o pedido.' : '';
@@ -334,17 +344,18 @@ function conferirPedido() {
   // A mesma chave vale para reenvios do mesmo pedido: evita venda duplicada se a internet cair.
   const corpo = { vendedor: pedido.vendedor, cliente: pedido.cliente, data: pedido.data, pagamento: pedido.pagamento, desconto_cent: t.desc, total_cent: t.total, observacao: pedido.observacao.trim(), a_produzir: aProduzir(),
     itens: itensPedido().map((i) => ({ produto_id: i.p.id, qtd: i.q, bonus: i.b })), ...(pedido.bonus.size ? { motivo_bonificacao: pedido.motivo.trim() } : {}) };
-  const assinatura = JSON.stringify(corpo);
+  // saldo e preço ficam fora: eles mudam quando o pedido já foi gravado e só a resposta se perdeu
+  const assinatura = JSON.stringify({ ...corpo, a_produzir: 0, total_cent: 0 });
   if (pedido.assinatura !== assinatura) { pedido.assinatura = assinatura; pedido.chave = crypto.randomUUID(); }
   janela(`<h2>${E.teste ? 'Confirmar pedido de teste?' : 'Confirmar este pedido?'}</h2>${E.teste ? '<p class="alerta-prod">Modo de teste: este pedido será apagado depois.</p>' : ''}
-    <dl><dt>Vendedor</dt><dd>${esc(pedido.vendedor)}</dd><dt>Cliente</dt><dd>${esc(pedido.cliente)}</dd><dt>Data</dt><dd>${dataBR(pedido.data)}</dd><dt>Pagamento</dt><dd>${soBonus() ? 'Bonificação' : esc(pedido.pagamento)}</dd>${pedido.bonus.size ? `<dt>Motivo da bonificação</dt><dd>${esc(pedido.motivo)}</dd>` : ''}</dl>
+    <dl><dt>Vendedor</dt><dd>${esc(pedido.vendedor)}</dd><dt>Cliente</dt><dd>${esc(pedido.cliente)}</dd><dt>Data</dt><dd>${dataBR(pedido.data)}${pedido.data !== hoje() ? '<br><span class="baixo">Atenção: não é a data de hoje</span>' : ''}</dd><dt>Pagamento</dt><dd>${soBonus() ? 'Bonificação' : esc(pedido.pagamento)}</dd>${pedido.bonus.size ? `<dt>Motivo da bonificação</dt><dd>${esc(pedido.motivo)}</dd>` : ''}</dl>
     <table><tbody>${itensPedido().map((i) => (i.q > i.b ? `<tr><td>${i.q - i.b} × ${esc(i.p.nome)}</td><td class="n">${reais(i.p.venda_cent * (i.q - i.b))}</td></tr>` : '') + (i.b ? `<tr><td>${i.b} × ${esc(i.p.nome)}</td><td class="n baixo">Bonificação</td></tr>` : '')).join('')}
     ${t.desc ? `<tr><td>Desconto</td><td class="n">− ${reais(t.desc)}</td></tr>` : ''}</tbody></table>
     <div class="total"><span>Total</span><strong class="num">${reais(t.total)}</strong></div>
     ${pedido.observacao.trim() ? `<p class="obs"><b>Observação:</b> ${esc(pedido.observacao.trim())}</p>` : ''}
     ${aProduzir() ? `<div class="alerta-prod">${AVISO}<br><b>Para produzir:</b> ${itensPedido().filter((i) => faltam(i.p, i.q)).map((i) => `${faltam(i.p, i.q)} × ${esc(i.p.nome)}`).join(', ')}</div>` : '<p class="fraco pequeno" style="margin:0">Ao confirmar, os itens saem do estoque.</p>'}${acoes('Sim, confirmar')}`, async () => {
     let r;
-    try { r = await api('POST', '/vendas', { ...corpo, chave: pedido.chave }); } catch (e) { navegar(); throw e; } // atualiza os saldos por trás da janela
+    try { r = await api('POST', '/vendas', { ...corpo, chave: pedido.chave }); } catch (e) { navegar(); throw new Error(/^Sem conexão/.test(e.message) ? 'A internet falhou. Toque de novo em "Sim, confirmar": o pedido não sai repetido.' : e.message); } // atualiza os saldos por trás da janela
     const vendedor = pedido.vendedor;
     pedido = pedidoNovo(); pedido.vendedor = vendedor;
     scrollTo(0, 0);
@@ -362,8 +373,8 @@ function atalho(v) {
   if (p) { periodo.de = iso(p[0]); periodo.ate = iso(p[1]); }
 }
 const ATALHOS = [['', 'Personalizado'], ['hoje', 'Hoje'], ['semana', 'Últimos 7 dias'], ['mes', 'Este mês'], ['passado', 'Mês passado'], ['ano', 'Este ano']];
-const camposPeriodo = () => `<label>Período <select name="atalho">${ATALHOS.map(([v, n]) => `<option value="${v}" ${v === periodo.atalho ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-  <label>De <input type="date" name="de" value="${periodo.de}" required></label><label>Até <input type="date" name="ate" value="${periodo.ate}" required></label>`;
+const camposPeriodo = () => { if (periodo.atalho) atalho(periodo.atalho); return `<label>Período <select name="atalho">${ATALHOS.map(([v, n]) => `<option value="${v}" ${v === periodo.atalho ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+  <label>De <input type="date" name="de" value="${periodo.de}" required></label><label>Até <input type="date" name="ate" value="${periodo.ate}" required></label>`; };
 const opcoes = (l, todos) => `<option value="">${todos}</option>` + l.map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join('');
 const produtosOpc = () => opcoes(E.produtos.map((p) => [p.id, `${p.codigo} - ${p.nome}`]), 'Todos');
 function ligarFiltros(f, buscar, mostrar) {
@@ -660,8 +671,8 @@ function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
     await midias.pronto();
     const c = { codigo: lerInteiro(f.codigo.value, 'Código'), nome: f.nome.value, custo_cent: lerDinheiro(f.custo.value, 'Custo'), venda_cent: lerDinheiro(f.venda.value, 'Venda'), minimo: lerInteiro(f.minimo.value, 'Aviso'),
       altura: lerMedida(f.altura.value, 'Altura'), largura: lerMedida(f.largura.value, 'Largura'), espessura: lerMedida(f.espessura.value, 'Profundidade'), personalizado: !!f.personalizado.value, categoria_id: f.categoria.value ? +f.categoria.value : null, imagem: nova };
-    if (salvo) await api('PUT', `/produtos/${salvo}`, { ...c, data_fim: (p && f.fim.value) || null });
-    else salvo = (await api('POST', '/produtos', { ...c, estoque: lerInteiro(f.estoque.value, 'Quantidade'), data: hoje() })).id;
+    if (salvo) await api('PUT', `/produtos/${salvo}`, { ...c, data_fim: (p && f.fim.value) || null }, 90000); // a foto pode demorar em internet fraca
+    else salvo = (await api('POST', '/produtos', { ...c, estoque: lerInteiro(f.estoque.value, 'Quantidade'), data: hoje() }, 90000)).id;
     try { await midias.salvar(salvo); } catch (e) { navegar(); throw new Error(`O produto foi salvo, mas o envio das fotos e vídeos parou. ${e.message} Toque em Salvar para continuar.`); }
     avisar('Produto salvo.'); navegar();
   });
@@ -679,13 +690,16 @@ function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
 function movimentar(id) {
   const lista = E.produtos.filter((p) => !p.personalizado && (aVenda(p) || p.id === id));
   if (!lista.length) { avisar('Cadastre um produto primeiro.'); return; }
+  let chave = '', envio = ''; // o mesmo lançamento reenviado não soma de novo
   const f = janela(`<h2>Movimentar estoque</h2>
     <label>Produto <select name="produto">${lista.map((p) => `<option value="${p.id}" ${p.id === id ? 'selected' : ''}>${p.codigo} - ${esc(p.nome)} (saldo ${p.estoque})</option>`).join('')}</select></label>
     <label>O que aconteceu <select name="tipo"><option value="entrada">Entrada: produzi ou recebi peças</option><option value="saida">Saída sem venda: perda, uso próprio</option><option value="contagem">Contagem: corrigir o saldo</option></select></label>
     <label><span id="rot">Quantidade que entrou</span> <input name="qtd" inputmode="numeric" required></label>
     <label>Data <input type="date" name="data" value="${hoje()}" required></label>
     <label>Observação (opcional) <input name="motivo" maxlength="200"></label>${acoes('Gravar')}`, async (f) => {
-    await api('POST', '/movimentos', { produto_id: +f.produto.value, tipo: f.tipo.value, qtd: lerInteiro(f.qtd.value, 'Quantidade'), data: f.data.value, motivo: f.motivo.value });
+    const c = { produto_id: +f.produto.value, tipo: f.tipo.value, qtd: lerInteiro(f.qtd.value, 'Quantidade'), data: f.data.value, motivo: f.motivo.value };
+    if (JSON.stringify(c) !== envio) { envio = JSON.stringify(c); chave = crypto.randomUUID(); }
+    await api('POST', '/movimentos', { ...c, chave });
     const enc = f.tipo.value === 'entrada' && lista.find((p) => p.id === +f.produto.value)?.encomendadas;
     avisar(enc ? `Estoque atualizado. Há ${enc} ${enc > 1 ? 'peças encomendadas' : 'peça encomendada'} deste produto: veja em Vendas.` : 'Estoque atualizado.'); navegar();
   });

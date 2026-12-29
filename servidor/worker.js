@@ -92,6 +92,8 @@ const TABELAS = [
   `CREATE TABLE IF NOT EXISTS midias (id INTEGER PRIMARY KEY AUTOINCREMENT, produto_id INTEGER NOT NULL, tipo TEXT NOT NULL, nome TEXT NOT NULL, mime TEXT NOT NULL, tamanho INTEGER NOT NULL, partes INTEGER NOT NULL, mini TEXT NOT NULL, pronta INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS midia_partes (midia_id INTEGER NOT NULL, n INTEGER NOT NULL, dados TEXT NOT NULL, PRIMARY KEY (midia_id, n))`,
   `CREATE INDEX IF NOT EXISTS i_midias_produto ON midias (produto_id)`,
+  // uma linha por movimento lançado na tela: reenviar o mesmo, depois de uma queda de internet, não soma de novo
+  `CREATE TABLE IF NOT EXISTS movimento_chaves (chave TEXT PRIMARY KEY, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS acessos (vendedor TEXT PRIMARY KEY, codigo_hash TEXT NOT NULL UNIQUE, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS erros_senha (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_vendas_data ON vendas (data)`,
@@ -107,7 +109,7 @@ const COLUNAS_NOVAS = {
   // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
   venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 8; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 9; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
@@ -421,6 +423,8 @@ async function movimentar(env, c) {
   const n = inteiro(c.qtd, 'Quantidade', tipo === 'contagem' ? 0 : 1);
   const data = dataValida(c.data);
   const motivo = texto(c.motivo, 'Motivo', 200, false);
+  const chave = c.chave === undefined ? crypto.randomUUID() : texto(c.chave, 'chave', 64);
+  if (await env.DB.prepare('SELECT 1 AS x FROM movimento_chaves WHERE chave = ?').bind(chave).first()) return { ok: true };
   const p = await env.DB.prepare('SELECT estoque, personalizado FROM produtos WHERE id = ?').bind(id).first();
   if (!p) throw new Erro(404, 'Produto não encontrado.');
   if (p.personalizado) throw new Erro(400, 'Produto personalizado não tem saldo: ele é feito por encomenda.');
@@ -431,11 +435,12 @@ async function movimentar(env, c) {
     ? env.DB.prepare('UPDATE produtos SET estoque = CASE WHEN estoque = ? THEN ? ELSE -1 END WHERE id = ?').bind(p.estoque, n, id)
     : env.DB.prepare('UPDATE produtos SET estoque = estoque + ? WHERE id = ?').bind(delta, id);
   try {
-    await env.DB.batch([sql,
+    await env.DB.batch([env.DB.prepare('INSERT INTO movimento_chaves (chave, criado_em) VALUES (?, ?)').bind(chave, agora()), sql,
       env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, data, criado_em)
         SELECT id, ?, ?, estoque, ?, ?, ? FROM produtos WHERE id = ?`)
         .bind(tipo === 'contagem' ? 'ajuste' : tipo, delta, motivo, data, agora(), id)]);
   } catch (e) {
+    if (falhou(e, 'UNIQUE')) return { ok: true }; // o mesmo envio chegou duas vezes ao mesmo tempo
     if (falhou(e, 'CHECK')) {
       throw new Erro(409, tipo === 'contagem' ? 'O saldo mudou enquanto você contava. Confira e tente de novo.' : 'Estoque insuficiente para esta saída.');
     }

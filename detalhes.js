@@ -43,7 +43,7 @@ async function verDetalhes(id) {
   document.body.append(d); d.onclose = () => d.remove();
   $('.voltar', d).onclick = () => d.close();
   const noPedido = () => {
-    const q = pedido.itens.get(id) || 0, f = faltam(p, q);
+    const q = pedido.itens.get(id) || 0, f = faltam(porId(id) || p, q);
     if (!vendendo) return;
     $('.det-aviso', d).textContent = q ? `No pedido: ${q} ${q > 1 ? 'peças' : 'peça'}.${f ? ` ${f === q ? (q > 1 ? 'Entram' : 'Entra') : `${f} ${f > 1 ? 'entram' : 'entra'}`} na fila de produção.` : ''}` : '';
     $('.incluir', d).textContent = q ? 'Incluir mais uma' : 'Incluir no pedido';
