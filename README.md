@@ -31,6 +31,7 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 - **Vendas:** relatórios com filtros, e cancelamento de pedido (os itens voltam para o estoque).
 - **Estoque:** cadastro, entradas, saídas, contagem e importação de CSV.
 - **Categorias:** criadas no botão Categorias do Estoque, onde também se marca os produtos de cada uma. Filtram Vender, Vendas, Estoque e Movimentos.
+- **Fotos e vídeos:** no cadastro do produto, até 8 fotos extras e 3 vídeos (WebM ou MP4, até 30 MB cada, 300 MB no total). Ficam no banco, em partes. Os vendedores abrem em **Ver detalhes**.
 - **Excluir ou data fim:** produto sem venda pode ser excluído. Com venda, só recebe data fim, que pode ser retirada depois.
 - **Movimentos:** histórico de tudo que entrou e saiu.
 

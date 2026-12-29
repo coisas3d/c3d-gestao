@@ -38,14 +38,14 @@ function centavos(v) {
   return /^\d+(\.\d+)?$/.test(s) ? Math.round(Number(s) * 100) : NaN;
 }
 
-async function api(metodo, rota, corpo) {
+async function api(metodo, rota, corpo, espera = 20000) {
   let r;
   try {
     r = await fetch(API + rota, {
       method: metodo,
       headers: { 'Content-Type': 'application/json', 'X-Modo': E.teste ? 'teste' : 'real', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
       body: corpo ? JSON.stringify(corpo) : undefined,
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(espera),
     });
   } catch { throw new Error('Sem conexão com o servidor. Confira a internet e tente de novo.'); }
   const d = await r.json().catch(() => ({}));
@@ -68,19 +68,11 @@ async function recarregar() {
 let minis = new Map();
 const aVenda = (p, dia = hoje()) => !p.data_fim || dia < p.data_fim;
 const foto = (p) => (p.imagem_em && minis.has(p.id) ? `<img class="mini" src="${esc(minis.get(p.id).src)}" alt="">` : '<span class="mini"></span>');
-const fotoAbre = (p) => (p.imagem_em && minis.has(p.id) ? `<button type="button" class="abre" data-foto="${p.id}" aria-label="Ver foto de ${esc(p.nome)}">${foto(p)}</button>` : foto(p));
+const fotoAbre = (p) => `<button type="button" class="abre" data-det="${p.id}" aria-label="Ver detalhes de ${esc(p.nome)}">${foto(p)}</button>`;
 const tamanho = (p) => { // Altura x Largura x Profundidade (a coluna no banco se chama espessura)
   const l = [['A', p.altura], ['L', p.largura], ['P', p.espessura]].filter((x) => x[1]).map(([n, v]) => `${n} ${String(v).replace('.', ',')}`);
   return l.length ? l.join(' × ') + ' mm' : '';
 };
-async function verFoto(id) {
-  const p = E.produtos.find((x) => x.id === id);
-  try {
-    const { imagem } = await api('GET', `/produtos/${id}/imagem`);
-    janela(`<h2>${esc(p.nome)}</h2><img class="grande" src="${esc(imagem)}" alt="Foto de ${esc(p.nome)}"><p class="erro"></p><div class="acoes"><button type="button" data-fechar>Fechar</button></div>`, async () => {});
-  } catch (e) { avisar(e.message); }
-}
-document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-foto]'); if (b) verFoto(+b.dataset.foto); });
 
 // ---------- login e navegação ----------
 // apaga só o acesso desta aba: outra pessoa pode ter entrado neste navegador
@@ -195,7 +187,7 @@ function telaConsulta() {
   const mostrar = () => {
     const t = semAcento($('#busca').value.trim());
     $('#res').innerHTML = tabela(['', 'Produto', '#Preço', '#Saldo'], ordenar(E.produtos.filter((p) => aVenda(p) && naCategoria(p, catAtual) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))))
-      .map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${esc(p.nome)}<br><span class="fraco pequeno">Cód. ${p.codigo}${tamanho(p) ? `<br>${tamanho(p)}` : ''}</span></td><td class="n">${p.venda_cent ? reais(p.venda_cent) : '--'}</td><td class="n">${p.estoque ? `<b>${p.estoque}</b>` : '<span class="baixo">Por encomenda</span>'}</td></tr>`), 'Nenhum produto encontrado.');
+      .map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${esc(p.nome)}<br><span class="fraco pequeno">Cód. ${p.codigo}${tamanho(p) ? `<br>${tamanho(p)}` : ''}</span><br>${botaoDetalhes(p)}</td><td class="n">${p.venda_cent ? reais(p.venda_cent) : '--'}</td><td class="n">${p.estoque ? `<b>${p.estoque}</b>` : '<span class="baixo">Por encomenda</span>'}</td></tr>`), 'Nenhum produto encontrado.');
   };
   $('#busca').oninput = mostrar; $('[name=ordem]').onchange = (ev) => { mudarOrdem(ev.target.value); mostrar(); }; ligarCategoria(mostrar); mostrar();
 }
@@ -238,7 +230,8 @@ function telaVender() {
   ligarCategoria(() => { listarParaVenda(); $('#lista').scrollTop = 0; });
   $('[name=ordem]').onchange = (ev) => { mudarOrdem(ev.target.value); listarParaVenda(); $('#lista').scrollTop = 0; };
   $('#lista').onclick = (ev) => {
-    const b = ev.target.closest('button'); if (!b) return;
+    const b = ev.target.closest('button[data-id]'); if (!b) return;
+    if (ev.target.closest('.mini')) { verDetalhes(+b.dataset.id); return; } // tocar na foto amplia; no resto da linha, inclui
     mudarQtd(+b.dataset.id, (pedido.itens.get(+b.dataset.id) || 0) + 1);
   };
   $('#carrinho').onclick = (ev) => {
@@ -280,7 +273,7 @@ function listarParaVenda() {
   $('#lista').innerHTML = l.map((p) => {
     const s = p.estoque - (pedido.itens.get(p.id) || 0);
     return `<li><button type="button" data-id="${p.id}" ${!p.venda_cent ? 'disabled' : ''}>${foto(p)}<b>${esc(p.nome)}</b><b class="num dir">${reais(p.venda_cent)}</b>
-      <span class="fraco pequeno">Cód. ${p.codigo}${tamanho(p) ? ` · ${tamanho(p)}` : ''}</span><span class="pequeno dir ${!p.venda_cent ? 'zero' : p.personalizado || s < 1 ? 'baixo' : classeSaldo(p, s)}">${!p.venda_cent ? 'Falta o valor de venda' : p.personalizado ? 'Personalizado: por encomenda' : s < 1 ? 'Por encomenda' : `Saldo: ${s}`}</span></button></li>`;
+      <span class="fraco pequeno">Cód. ${p.codigo}${tamanho(p) ? ` · ${tamanho(p)}` : ''}</span><span class="pequeno dir ${!p.venda_cent ? 'zero' : p.personalizado || s < 1 ? 'baixo' : classeSaldo(p, s)}">${!p.venda_cent ? 'Falta o valor de venda' : p.personalizado ? 'Personalizado: por encomenda' : s < 1 ? 'Por encomenda' : `Saldo: ${s}`}</span></button>${botaoDetalhes(p)}</li>`;
   }).join('') || `<li class="vazio">${E.produtos.length ? 'Nenhum produto encontrado.' : 'Cadastre os produtos na tela Estoque.'}</li>`;
 }
 const itensPedido = () => [...pedido.itens].map(([id, q]) => ({ p: E.produtos.find((x) => x.id === id), q, b: pedido.bonus.get(id) || 0 }));
@@ -560,7 +553,7 @@ function estoqueFiltrado() {
 function mostrarEstoque() {
   const l = estoqueFiltrado(), c = soma(l, (p) => p.custo_cent * p.estoque), v = soma(l, (p) => p.venda_cent * p.estoque);
   $('#res').innerHTML = `<p class="so-impressao">Posição em ${dataBR(hoje())}${catAtual ? `. Categoria: ${esc($('#filtros').categoria.selectedOptions[0].textContent)}` : ''}</p>` + kpi([['Produtos', l.length], ['Peças em estoque', soma(l, (p) => p.estoque)], ['Valor em custo', reais(c)], ['Valor em venda', reais(v)], ['Baixo ou zerado', l.filter(baixo).length], ['Peças encomendadas', soma(l, (p) => p.encomendadas)]]) +
-    `<section class="cartao">${tabela(['', 'Código', 'Produto', '#Custo', '#Venda', '#Margem', '#Saldo', ''], l.map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${p.codigo}</td><td>${esc(p.nome)}${nomeCategoria(p) ? `<br><span class="etiqueta">${esc(nomeCategoria(p))}</span>` : ''}${tamanho(p) ? `<br><span class="fraco pequeno">${tamanho(p)}</span>` : ''}${p.data_fim ? `<br><span class="zero pequeno">${aVenda(p) ? 'Sai de venda em' : 'Fora de venda desde'} ${dataBR(p.data_fim)}</span>` : ''}</td><td class="n">${reais(p.custo_cent)}</td><td class="n">${reais(p.venda_cent)}</td><td class="n">${pct((p.venda_cent - p.custo_cent) / p.venda_cent)}</td><td class="n">${p.personalizado ? 'Por<br>encomenda' : `<b>${p.estoque}</b>`}${p.encomendadas ? `<br><span class="pequeno zero">${p.encomendadas} para produzir</span>` : ''}${baixo(p) ? `<br><span class="pequeno ${classeSaldo(p)}">${p.estoque ? 'Baixo' : 'Zerado'}</span>` : ''}</td><td class="n">${p.personalizado ? '' : `<button data-mv="${p.id}">Movimentar</button> `}<button data-ed="${p.id}">Editar</button> ${p.tem_venda || p.data_fim ? `<button data-fim="${p.id}">Data fim</button>` : ''}${p.tem_venda ? '' : ` <button class="perigo" data-ex="${p.id}">Excluir</button>`}</td></tr>`), 'Nenhum produto aqui.')}</section>`;
+    `<section class="cartao">${tabela(['', 'Código', 'Produto', '#Custo', '#Venda', '#Margem', '#Saldo', ''], l.map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${p.codigo}</td><td>${esc(p.nome)}${nomeCategoria(p) ? `<br><span class="etiqueta">${esc(nomeCategoria(p))}</span>` : ''}${tamanho(p) ? `<br><span class="fraco pequeno">${tamanho(p)}</span>` : ''}${p.data_fim ? `<br><span class="zero pequeno">${aVenda(p) ? 'Sai de venda em' : 'Fora de venda desde'} ${dataBR(p.data_fim)}</span>` : ''}<br>${botaoDetalhes(p)}</td><td class="n">${reais(p.custo_cent)}</td><td class="n">${reais(p.venda_cent)}</td><td class="n">${pct((p.venda_cent - p.custo_cent) / p.venda_cent)}</td><td class="n">${p.personalizado ? 'Por<br>encomenda' : `<b>${p.estoque}</b>`}${p.encomendadas ? `<br><span class="pequeno zero">${p.encomendadas} para produzir</span>` : ''}${baixo(p) ? `<br><span class="pequeno ${classeSaldo(p)}">${p.estoque ? 'Baixo' : 'Zerado'}</span>` : ''}</td><td class="n">${p.personalizado ? '' : `<button data-mv="${p.id}">Movimentar</button> `}<button data-ed="${p.id}">Editar</button> ${p.tem_venda || p.data_fim ? `<button data-fim="${p.id}">Data fim</button>` : ''}${p.tem_venda ? '' : ` <button class="perigo" data-ex="${p.id}">Excluir</button>`}</td></tr>`), 'Nenhum produto aqui.')}</section>`;
 }
 // ordem da lista de produtos: a mesma em Vender e Estoque, lembrada em cada aparelho
 const ORDENS = { az: 'Nome: A a Z', za: 'Nome: Z a A', cres: 'Código: crescente', decr: 'Código: decrescente' };
@@ -580,7 +573,7 @@ function lerMedida(v, nome) {
   return n;
 }
 function excluir(p) {
-  janela(`<h2>Excluir este produto?</h2><p style="margin:0"><b>${esc(p.nome)}</b> (código ${p.codigo}) será apagado, junto com a foto e as entradas e saídas dele${p.estoque ? `, inclusive as ${p.estoque} peças em estoque` : ''}. Não dá para desfazer.</p>
+  janela(`<h2>Excluir este produto?</h2><p style="margin:0"><b>${esc(p.nome)}</b> (código ${p.codigo}) será apagado, junto com as fotos, os vídeos e as entradas e saídas dele${p.estoque ? `, inclusive as ${p.estoque} peças em estoque` : ''}. Não dá para desfazer.</p>
     <p class="fraco pequeno" style="margin:0">Só é possível porque ele nunca foi vendido nem bonificado.</p><p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Voltar</button><button class="perigo">Sim, excluir</button></div>`, async () => {
     await api('POST', `/produtos/${p.id}/excluir`, {});
     avisar(`${p.nome} foi excluído.`); navegar();
@@ -598,20 +591,25 @@ function dataFim(p) {
   };
 }
 // Reduz a foto no aparelho antes de enviar, para ficar leve
-async function prepararFoto(arq) {
+async function prepararFoto(arq, lado = 900, ladoMini = 0) { // ladoMini: miniatura inteira, sem cortar
   let b; try { b = await createImageBitmap(arq); } catch { throw new Error('Não consegui abrir esta imagem. Use JPG ou PNG.'); }
   const gerar = (w, h, sx, sy, sw, sh, q) => {
     const c = document.createElement('canvas'); c.width = w; c.height = h;
     const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(b, sx, sy, sw, sh, 0, 0, w, h);
     return c.toDataURL('image/jpeg', q);
   };
-  const k = Math.min(1, 900 / Math.max(b.width, b.height)), l = Math.min(b.width, b.height);
-  return { imagem: gerar(Math.max(1, Math.round(b.width * k)), Math.max(1, Math.round(b.height * k)), 0, 0, b.width, b.height, 0.82), mini: gerar(144, 144, (b.width - l) / 2, (b.height - l) / 2, l, l, 0.75) };
+  const k = Math.min(1, lado / Math.max(b.width, b.height)), l = Math.min(b.width, b.height);
+  const inteira = (k, q) => gerar(Math.max(1, Math.round(b.width * k)), Math.max(1, Math.round(b.height * k)), 0, 0, b.width, b.height, q);
+  let imagem, mini, q = 0.82; do { imagem = inteira(k, q); q -= 0.12; } while (imagem.length > 890000 && q > 0.2);
+  if (!ladoMini) mini = gerar(144, 144, (b.width - l) / 2, (b.height - l) / 2, l, l, 0.75);
+  else { q = 0.75; do { mini = inteira(Math.min(1, ladoMini / Math.max(b.width, b.height)), q); q -= 0.15; } while (mini.length > 60000 && q > 0.1); }
+  return { imagem, mini };
 }
 function lerInteiro(v, nome) { const s = String(v).trim(); if (!/^\d+$/.test(s)) throw new Error(`${nome}: use só números inteiros.`); return Number(s); }
 function lerDinheiro(v, nome) { const c = centavos(v); if (!String(v).trim() || isNaN(c)) throw new Error(`${nome}: valor inválido.`); return c; }
 function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
   const base = p || ini;
+  let salvo = p?.id, midias; // salvo: se um vídeo falhar depois de gravar o produto, Salvar de novo só continua o envio
   let nova; // undefined: não mexe; null: tira; objeto: foto nova
   const f = janela(`<h2>${p ? 'Editar produto' : 'Cadastrar produto'}</h2>
     <label>Código (só números) <input name="codigo" inputmode="numeric" required value="${base.codigo ?? ''}"></label>
@@ -624,21 +622,25 @@ function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
     <div class="grade" id="c-saldo" ${p?.personalizado ? 'hidden' : ''}>${p ? '' : '<label>Quantidade em estoque <input name="estoque" inputmode="numeric" value="0"></label>'}
     <label>Avisar quando chegar a <input name="minimo" inputmode="numeric" value="${p ? p.minimo : 0}"></label></div>
     <fieldset><legend>Tamanho em milímetros (opcional)</legend><div class="grade tres"><label>Altura <input name="altura" inputmode="decimal" value="${medida(base.altura)}"></label><label>Largura <input name="largura" inputmode="decimal" value="${medida(base.largura)}"></label><label>Profundidade <input name="espessura" inputmode="decimal" value="${medida(base.espessura)}"></label></div></fieldset>
-    <div class="campo-foto"><span id="previa">${p ? foto(p) : '<span class="mini"></span>'}</span><div><label>Foto (opcional) <input type="file" name="foto" accept="image/*"></label><button type="button" class="texto" id="tirar" ${p?.imagem_em ? '' : 'hidden'}>Tirar foto do cadastro</button></div></div>
+    <div class="campo-foto"><span id="previa">${p ? foto(p) : '<span class="mini"></span>'}</span><div><label>Foto principal (opcional) <input type="file" name="foto" accept="image/*"></label><button type="button" class="texto" id="tirar" ${p?.imagem_em ? '' : 'hidden'}>Tirar foto do cadastro</button></div></div>
+    ${campoMidias}
     ${p ? `${p.personalizado ? '' : `<p class="fraco pequeno" style="margin:0">Saldo atual: ${p.estoque}. Para mudar, use Movimentar.</p>`}<label>Data fim: não vender a partir de (vazio = sem data fim) <input type="date" name="fim" value="${p.data_fim || ''}"></label>` : ''}${acoes('Salvar')}`, async (f) => {
     if (nova instanceof Promise) nova = await nova;
+    await midias.pronto();
     const c = { codigo: lerInteiro(f.codigo.value, 'Código'), nome: f.nome.value, custo_cent: lerDinheiro(f.custo.value, 'Custo'), venda_cent: lerDinheiro(f.venda.value, 'Venda'), minimo: lerInteiro(f.minimo.value, 'Aviso'),
       altura: lerMedida(f.altura.value, 'Altura'), largura: lerMedida(f.largura.value, 'Largura'), espessura: lerMedida(f.espessura.value, 'Profundidade'), personalizado: !!f.personalizado.value, categoria_id: f.categoria.value ? +f.categoria.value : null, imagem: nova };
-    if (p) await api('PUT', `/produtos/${p.id}`, { ...c, data_fim: f.fim.value || null });
-    else await api('POST', '/produtos', { ...c, estoque: lerInteiro(f.estoque.value, 'Quantidade'), data: hoje() });
+    if (salvo) await api('PUT', `/produtos/${salvo}`, { ...c, data_fim: (p && f.fim.value) || null });
+    else salvo = (await api('POST', '/produtos', { ...c, estoque: lerInteiro(f.estoque.value, 'Quantidade'), data: hoje() })).id;
+    try { await midias.salvar(salvo); } catch (e) { navegar(); throw new Error(`O produto foi salvo, mas o envio das fotos e vídeos parou. ${e.message} Toque em Salvar para continuar.`); }
     avisar('Produto salvo.'); navegar();
   });
+  midias = ligarMidias(f, p);
   f.personalizado.onchange = () => { $('#c-saldo', f).hidden = !!f.personalizado.value; };
   const previa = (src) => { $('#previa', f).innerHTML = src ? `<img class="mini" src="${src}" alt="Prévia da foto">` : '<span class="mini"></span>'; $('#tirar', f).hidden = !src; };
   f.foto.onchange = async () => {
     const arq = f.foto.files[0]; if (!arq) return;
     $('.erro', f).textContent = '';
-    const minha = prepararFoto(arq); minha.catch(() => {}); nova = minha;
+    const minha = prepararFoto(arq, 1400); minha.catch(() => {}); nova = minha;
     try { const r = await minha; if (nova === minha) nova = r; previa(r.mini); } catch (e) { nova = undefined; f.foto.value = ''; $('.erro', f).textContent = e.message; }
   };
   $('#tirar', f).onclick = () => { nova = p?.imagem_em ? null : undefined; f.foto.value = ''; previa(''); };
@@ -716,7 +718,7 @@ function mostrarMovs() {
 function iniciar() {
   if (typeof mostrarConvite === 'function') mostrarConvite();
   // página antiga guardada no aparelho, sem os arquivos novos: busca a página atual
-  if (typeof telaOrcamentos === 'undefined' || typeof mostrarTeste === 'undefined' || typeof gerirCategorias === 'undefined') { location.replace(`${location.pathname}?v=${Date.now()}${location.hash}`); return; }
+  if (typeof telaOrcamentos === 'undefined' || typeof mostrarTeste === 'undefined' || typeof gerirCategorias === 'undefined' || typeof verDetalhes === 'undefined') { location.replace(`${location.pathname}?v=${Date.now()}${location.hash}`); return; }
   if (!token) { sair(); return; }
   abrir().catch((e) => { if (token) { $('#app').hidden = false; $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p><button onclick="location.reload()">Tentar de novo</button>`; } });
 }

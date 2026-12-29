@@ -118,6 +118,25 @@ a.botao.claro{background:#fff;border:1px solid #8f8a84;color:var(--tinta)}
 .marcar{max-height:42vh;overflow:auto;border:1px solid var(--linha);border-radius:6px}
 .marcar label{display:grid;grid-template-columns:auto auto 1fr;gap:.7rem;align-items:center;padding:.45rem .7rem;font-weight:400;font-size:1rem;cursor:pointer}.marcar label+label{border-top:1px solid var(--linha)}
 .marcar input{width:22px;height:22px;min-height:0;margin:0;accent-color:var(--laranja)}.marcar .mini{width:40px;height:40px}
+/* detalhes do produto */
+.lista button.ver{width:auto;margin:-.2rem 0 .65rem calc(52px + 1.3rem);display:inline-block}button.ver,.lista button.ver{min-height:38px;padding:.3rem .8rem;border:1px solid var(--laranja-tx);border-radius:6px;color:var(--laranja-tx);background:#fff;font-weight:600;font-size:.9rem}td button.ver{margin-top:.4rem}
+.lista button .mini{cursor:zoom-in}
+dialog.detalhes{width:min(980px,calc(100vw - 2rem));padding:0;overflow:hidden}dialog.detalhes[open]{display:flex;flex-direction:column}
+.det-corpo{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:1.25rem;padding:1.25rem;overflow:auto;flex:1;min-height:0}.det-dados{align-content:start}.det-dados h2{font-size:1.4rem;margin:0;overflow-wrap:anywhere}.det-preco{font-size:1.75rem}
+.palco{background:#eeebe7;border-radius:8px;overflow:hidden}.palco .vazio{padding:4rem 1rem}
+.ampliar{position:relative;display:block;width:100%;height:min(52vh,480px);padding:0;border:0;background:none;cursor:zoom-in}.ampliar img{width:100%;height:100%;object-fit:contain;display:block}
+.ampliar span{position:absolute;left:0;right:0;bottom:0;padding:.45rem;background:#000b;color:#fff;font-size:.875rem}
+.tiras{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.6rem}.tiras button{position:relative;width:68px;height:68px;padding:0;overflow:hidden;border:2px solid var(--linha)}.tiras button[aria-pressed=true]{border-color:var(--laranja)}.tiras img{width:100%;height:100%;object-fit:cover;display:block}
+.play{position:absolute;left:50%;top:50%;width:64px;height:64px;transform:translate(-50%,-50%);border-radius:50%;background:#000b;pointer-events:none}.play::after{content:'';position:absolute;left:41%;top:28%;border-style:solid;border-width:14px 0 14px 22px;border-color:transparent transparent transparent #fff}
+.tiras .play,.fotos .play{width:30px;height:30px}.tiras .play::after,.fotos .play::after{border-width:7px 0 7px 11px;top:26%}
+.det-pe{border-top:1px solid var(--linha);padding:.8rem 1.25rem;background:#fff}.det-aviso{margin:0 0 .6rem;font-weight:600;color:var(--ok);text-align:right}.det-aviso:empty{display:none}
+dialog.cheia{width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;padding:0;margin:0;border-radius:0;background:#000;overflow:hidden}dialog.cheia::backdrop{background:#000}
+.quadro{position:relative;width:100%;height:100%;background:#000;color:#fff}.cena{position:absolute;inset:60px 0 0}.cena img,.cena video{width:100%;height:100%;object-fit:contain;display:block}.cena .espera{opacity:.45}
+.barra-cheia{position:absolute;top:0;left:0;right:0;height:60px;display:flex;gap:.5rem;align-items:center;padding:0 .6rem}.conta-cheia{margin-right:auto;font-size:.9rem}
+.quadro button{background:#222;color:#fff;border-color:#888}.quadro button:hover{background:#3a3a3a}
+.seta{position:absolute;top:50%;margin-top:-26px;width:52px;height:52px;padding:0;border-radius:50%;font-size:1.8rem;line-height:1;opacity:.85}.ant{left:.6rem}.seg{right:.6rem}
+.recado{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);margin:0;padding:.7rem 1rem;border-radius:8px;background:#000c;text-align:center;max-width:90%}.recado:empty{display:none}
+@media(max-width:760px){dialog.detalhes{width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;margin:0;border-radius:0}.det-corpo{grid-template-columns:minmax(0,1fr);align-content:start;padding:.75rem}.ampliar{height:min(46vh,420px)}.det-pe{padding:.7rem .75rem}.det-pe .acoes{flex-wrap:nowrap}.det-pe button{flex:1;padding:.5rem .4rem}.det-aviso{text-align:center}.seta{width:44px;height:44px;margin-top:-22px}.barra-cheia button{padding:.4rem .6rem}}
 /* modo de teste e convite para instalar */
 #faixa-teste{position:sticky;top:56px;z-index:4;display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;justify-content:center;padding:.6rem 1rem;background:#ffd21f;color:#171717;border-bottom:4px solid #111}
 html.simples #faixa-teste{top:70px}

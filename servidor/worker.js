@@ -88,6 +88,10 @@ const TABELAS = [
   // existe uma linha aqui só enquanto o modo de teste está ligado; guarda o último registro de verdade de cada tabela
   `CREATE TABLE IF NOT EXISTS modo_teste (id INTEGER PRIMARY KEY CHECK (id = 1), desde TEXT NOT NULL, mov INTEGER NOT NULL, venda INTEGER NOT NULL, sol INTEGER NOT NULL, orc INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS categorias (id INTEGER PRIMARY KEY AUTOINCREMENT, nome TEXT NOT NULL COLLATE NOCASE UNIQUE)`,
+  // fotos extras e vídeos: o arquivo fica em partes, porque cada registro do D1 aceita até 2 MB
+  `CREATE TABLE IF NOT EXISTS midias (id INTEGER PRIMARY KEY AUTOINCREMENT, produto_id INTEGER NOT NULL, tipo TEXT NOT NULL, nome TEXT NOT NULL, mime TEXT NOT NULL, tamanho INTEGER NOT NULL, partes INTEGER NOT NULL, mini TEXT NOT NULL, pronta INTEGER NOT NULL DEFAULT 0, criado_em TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS midia_partes (midia_id INTEGER NOT NULL, n INTEGER NOT NULL, dados TEXT NOT NULL, PRIMARY KEY (midia_id, n))`,
+  `CREATE INDEX IF NOT EXISTS i_midias_produto ON midias (produto_id)`,
   `CREATE TABLE IF NOT EXISTS acessos (vendedor TEXT PRIMARY KEY, codigo_hash TEXT NOT NULL UNIQUE, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS erros_senha (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_vendas_data ON vendas (data)`,
@@ -103,7 +107,7 @@ const COLUNAS_NOVAS = {
   // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
   venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 7; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 8; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
@@ -287,7 +291,8 @@ const falhou = (e, trecho) => String(e && e.message).includes(trecho);
 async function inicio(env) {
   const [p, c, g, s, k] = await env.DB.batch([
     env.DB.prepare(`SELECT p.*, EXISTS (SELECT 1 FROM venda_itens i WHERE i.produto_id = p.id) AS tem_venda,
-      (SELECT COALESCE(SUM(i.a_produzir), 0) FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE i.produto_id = p.id AND v.status = 'ok') AS encomendadas
+      (SELECT COALESCE(SUM(i.a_produzir), 0) FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE i.produto_id = p.id AND v.status = 'ok') AS encomendadas,
+      (SELECT COUNT(*) FROM midias x WHERE x.produto_id = p.id AND x.tipo = 'video' AND x.pronta = 1) AS videos
       FROM produtos p ORDER BY nome COLLATE NOCASE`),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas GROUP BY cliente ORDER BY u DESC LIMIT 300'),
     env.DB.prepare('SELECT dados FROM config WHERE id = 1'),
@@ -302,7 +307,8 @@ const contarAvisos = (env, vendedor) => (vendedor
   : env.DB.prepare("SELECT COUNT(*) AS n FROM solicitacoes WHERE status = 'nova' AND id > ?").bind(env.corte.sol));
 async function inicioVendedor(env, vendedor) { // sem custos, parâmetros nem clientes dos outros
   const [p, c, s, k] = await env.DB.batch([
-    env.DB.prepare('SELECT id, codigo, nome, venda_cent, estoque, minimo, ativo, altura, largura, espessura, data_fim, imagem_em, personalizado, categoria_id FROM produtos ORDER BY nome COLLATE NOCASE'),
+    env.DB.prepare(`SELECT id, codigo, nome, venda_cent, estoque, minimo, ativo, altura, largura, espessura, data_fim, imagem_em, personalizado, categoria_id,
+      (SELECT COUNT(*) FROM midias x WHERE x.produto_id = p.id AND x.tipo = 'video' AND x.pronta = 1) AS videos FROM produtos p ORDER BY nome COLLATE NOCASE`),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas WHERE vendedor = ? GROUP BY cliente ORDER BY u DESC LIMIT 300').bind(vendedor),
     contarAvisos(env, vendedor),
     listarCategorias(env),
@@ -323,7 +329,7 @@ async function criarProduto(env, c) {
     if (falhou(e, 'UNIQUE')) throw new Erro(409, `Já existe um produto com o código ${d[0]}.`);
     throw e;
   }
-  return { ok: true };
+  return { ok: true, id: (await env.DB.prepare('SELECT id FROM produtos WHERE codigo = ?').bind(d[0]).first()).id };
 }
 async function editarProduto(env, id, c) {
   const d = dadosProduto(c);
@@ -347,8 +353,8 @@ async function mudarDataFim(env, id, c) { // null volta a vender
 }
 async function excluirProduto(env, id) { // só sem nenhuma venda, nem cancelada
   const semVenda = 'NOT EXISTS (SELECT 1 FROM venda_itens WHERE produto_id = ?)';
-  await env.DB.batch(['movimentos WHERE produto_id', 'imagens WHERE produto_id', 'produtos WHERE id']
-    .map((t) => env.DB.prepare(`DELETE FROM ${t} = ? AND ${semVenda}`).bind(id, id)));
+  await env.DB.batch(['movimentos WHERE produto_id = ?', 'imagens WHERE produto_id = ?', 'midia_partes WHERE midia_id IN (SELECT id FROM midias WHERE produto_id = ?)', 'midias WHERE produto_id = ?', 'produtos WHERE id = ?']
+    .map((t) => env.DB.prepare(`DELETE FROM ${t} AND ${semVenda}`).bind(id, id)));
   if (await env.DB.prepare('SELECT 1 AS x FROM produtos WHERE id = ?').bind(id).first()) throw new Erro(409, 'Este produto já tem venda registrada e não pode ser excluído. Use a data fim.');
   return { ok: true };
 }
@@ -359,6 +365,54 @@ async function verImagem(env, id) {
   const r = await env.DB.prepare('SELECT imagem FROM imagens WHERE produto_id = ?').bind(id).first();
   if (!r) throw new Erro(404, 'Este produto não tem foto.');
   return r;
+}
+// ---------- fotos extras e vídeos ----------
+const PARTE = 600000, MAX_MIDIAS = { foto: 8, video: 3 }, MIMES = { foto: ['image/jpeg'], video: ['video/webm', 'video/mp4', 'video/quicktime'] };
+const MAX_ARQUIVO = 30 * 1048576;
+const ESPACO_MIDIAS = 300 * 1048576; // o banco gratuito tem 500 MB e o arquivo ocupa 1/3 a mais: sobra folga para as vendas
+const letras = (bytes) => 4 * Math.ceil(bytes / 3); // tamanho em base64
+async function listarMidias(env, produto) {
+  return { midias: (await env.DB.prepare('SELECT id, tipo, mime, tamanho, partes, mini FROM midias WHERE produto_id = ? AND pronta = 1 ORDER BY tipo, id').bind(produto).all()).results };
+}
+async function criarMidia(env, produto, c) {
+  const tipo = escolha(c.tipo, ['foto', 'video'], 'foto ou vídeo'), mime = escolha(c.mime, MIMES[tipo], 'arquivo WebM, MP4 ou JPG');
+  const nome = texto(c.nome, 'nome do arquivo', 120), tam = c.tamanho;
+  if (!Number.isInteger(tam) || tam < 1 || tam > MAX_ARQUIVO) throw new Erro(400, 'O arquivo passa do limite de 30 MB.');
+  const velha = new Date(Date.now() - 864e5).toISOString(), restos = 'FROM midias WHERE pronta = 0 AND criado_em < ?'; // envios que pararam no meio há mais de um dia
+  const [, , p, q, s] = await env.DB.batch([
+    env.DB.prepare(`DELETE FROM midia_partes WHERE midia_id IN (SELECT id ${restos})`).bind(velha), env.DB.prepare(`DELETE ${restos}`).bind(velha),
+    env.DB.prepare('SELECT 1 AS x FROM produtos WHERE id = ?').bind(produto),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM midias WHERE produto_id = ? AND tipo = ? AND pronta = 1').bind(produto, tipo),
+    env.DB.prepare('SELECT COALESCE(SUM(tamanho), 0) AS n FROM midias'),
+  ]);
+  if (!p.results.length) throw new Erro(404, 'Produto não encontrado.');
+  if (q.results[0].n >= MAX_MIDIAS[tipo]) throw new Erro(409, `O limite é de ${MAX_MIDIAS[tipo]} ${tipo === 'foto' ? 'fotos extras' : 'vídeos'} por produto.`);
+  if (s.results[0].n + tam > ESPACO_MIDIAS) throw new Erro(409, 'O espaço para fotos e vídeos acabou (300 MB). Apague algum vídeo que não usa mais.');
+  return env.DB.prepare('INSERT INTO midias (produto_id, tipo, nome, mime, tamanho, partes, mini, criado_em) VALUES (?,?,?,?,?,?,?,?) RETURNING id')
+    .bind(produto, tipo, nome, mime, tam, Math.ceil(tam / PARTE), foto(c.mini, 60000), agora()).first();
+}
+async function gravarParte(env, id, n, c) {
+  if (typeof c.dados !== 'string' || !c.dados || c.dados.length > letras(PARTE) || !/^[A-Za-z0-9+/]+=*$/.test(c.dados)) throw new Erro(400, 'Parte do arquivo inválida.');
+  const r = await env.DB.prepare('INSERT OR REPLACE INTO midia_partes (midia_id, n, dados) SELECT id, ?, ? FROM midias WHERE id = ? AND pronta = 0 AND partes > ?').bind(n, c.dados, id, n).run();
+  if (!r.meta.changes) throw new Erro(404, 'Este envio não existe mais. Escolha o arquivo de novo.');
+  return { ok: true };
+}
+async function concluirMidia(env, id) { // só aparece para os vendedores depois de chegar inteira
+  const m = await env.DB.prepare('SELECT tamanho, partes, pronta, (SELECT COUNT(*) FROM midia_partes WHERE midia_id = m.id) AS n, (SELECT SUM(LENGTH(dados)) FROM midia_partes WHERE midia_id = m.id) AS l FROM midias m WHERE id = ?').bind(id).first();
+  if (!m) throw new Erro(404, 'Arquivo não encontrado.');
+  if (m.pronta) return { ok: true };
+  if (m.n !== m.partes || m.l !== (m.partes - 1) * letras(PARTE) + letras(m.tamanho - (m.partes - 1) * PARTE)) throw new Erro(409, 'O arquivo não chegou inteiro. Tire da lista e envie de novo.');
+  await env.DB.prepare('UPDATE midias SET pronta = 1 WHERE id = ?').bind(id).run();
+  return { ok: true };
+}
+async function lerParte(env, id, n) {
+  const r = await env.DB.prepare('SELECT p.dados FROM midia_partes p JOIN midias m ON m.id = p.midia_id WHERE p.midia_id = ? AND p.n = ? AND m.pronta = 1').bind(id, n).first();
+  if (!r) throw new Erro(404, 'Este arquivo foi apagado do cadastro.');
+  return r;
+}
+async function excluirMidia(env, id) {
+  await env.DB.batch([env.DB.prepare('DELETE FROM midia_partes WHERE midia_id = ?').bind(id), env.DB.prepare('DELETE FROM midias WHERE id = ?').bind(id)]);
+  return { ok: true };
 }
 async function movimentar(env, c) {
   const id = inteiro(c.produto_id, 'Produto', 1);
@@ -778,7 +832,7 @@ function conferirModo(req, rota, corte) {
   }
   if (!corte.ligado) return;
   const m = /^\w+ \/(vendas|solicitacoes|orcamentos)\/(\d+)/.exec(rota);
-  if (/^\w+ \/(produtos|config|categorias)/.test(rota)) throw new Erro(409, 'Encerre o modo de teste para mexer no cadastro de produtos, nas categorias ou nos parâmetros.');
+  if (/^\w+ \/(produtos|config|categorias|midias)/.test(rota)) throw new Erro(409, 'Encerre o modo de teste para mexer no cadastro de produtos, nas categorias ou nos parâmetros.');
   if (m && +m[2] <= corte[{ vendas: 'venda', solicitacoes: 'sol', orcamentos: 'orc' }[m[1]]]) throw new Erro(409, 'Este registro é de verdade. Encerre o modo de teste para mexer nele.');
 }
 
@@ -806,6 +860,8 @@ async function rotear(req, ambiente) {
   let m;
   if (rota === 'GET /minis') return listarMinis(env);
   if ((m = /^GET \/produtos\/(\d+)\/imagem$/.exec(rota))) return verImagem(env, +m[1]);
+  if ((m = /^GET \/produtos\/(\d+)\/midias$/.exec(rota))) return listarMidias(env, +m[1]);
+  if ((m = /^GET \/midias\/(\d+)\/partes\/(\d+)$/.exec(rota))) return lerParte(env, +m[1], +m[2]);
   const dono = quem.gestor ? null : quem.vendedor; // o acesso por link só alcança o que é dele
   if (rota === 'GET /avisos') return { avisos: (await contarAvisos(env, dono).first()).n };
   if (rota === 'GET /solicitacoes') return { solicitacoes: await listarSolicitacoes(env, dono) };
@@ -837,6 +893,10 @@ async function rotear(req, ambiente) {
   if ((m = /^PUT \/produtos\/(\d+)$/.exec(rota))) return editarProduto(env, +m[1], corpo);
   if ((m = /^PUT \/produtos\/(\d+)\/data-fim$/.exec(rota))) return mudarDataFim(env, +m[1], corpo);
   if ((m = /^POST \/produtos\/(\d+)\/excluir$/.exec(rota))) return excluirProduto(env, +m[1]);
+  if ((m = /^POST \/produtos\/(\d+)\/midias$/.exec(rota))) return criarMidia(env, +m[1], corpo);
+  if ((m = /^PUT \/midias\/(\d+)\/partes\/(\d+)$/.exec(rota))) return gravarParte(env, +m[1], +m[2], corpo);
+  if ((m = /^POST \/midias\/(\d+)\/concluir$/.exec(rota))) return concluirMidia(env, +m[1]);
+  if ((m = /^POST \/midias\/(\d+)\/excluir$/.exec(rota))) return excluirMidia(env, +m[1]);
   if (rota === 'POST /movimentos') return movimentar(env, corpo);
   if (rota === 'GET /movimentos') return listarMovimentos(env, url.searchParams);
   if (rota === 'POST /vendas') return criarVenda(env, corpo, true);
@@ -855,7 +915,12 @@ async function rotear(req, ambiente) {
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CABECALHOS });
-    try { return json(await rotear(req, env)); } catch (e) {
+    try {
+      const r = json(await rotear(req, env));
+      // o conteúdo de uma parte nunca muda: o aparelho guarda e não gasta internet de novo
+      if (req.method === 'GET' && /\/partes\/\d+$/.test(new URL(req.url).pathname)) r.headers.set('Cache-Control', 'private, max-age=2592000, immutable');
+      return r;
+    } catch (e) {
       if (e instanceof Erro) return json({ erro: e.message }, e.status);
       console.error(e);
       return json({ erro: 'Erro inesperado no servidor. Tente de novo.' }, 500);
