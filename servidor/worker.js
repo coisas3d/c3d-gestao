@@ -71,12 +71,29 @@ const TABELAS = [
     status TEXT NOT NULL DEFAULT 'aberto',
     dados TEXT NOT NULL,
     criado_em TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS imagens (produto_id INTEGER PRIMARY KEY, imagem TEXT NOT NULL, mini TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS i_itens_produto ON venda_itens (produto_id)`,
   `CREATE TABLE IF NOT EXISTS acessos (vendedor TEXT PRIMARY KEY, codigo_hash TEXT NOT NULL UNIQUE, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS erros_senha (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_vendas_data ON vendas (data)`,
   `CREATE INDEX IF NOT EXISTS i_itens_venda ON venda_itens (venda_id)`,
   `CREATE INDEX IF NOT EXISTS i_mov_data ON movimentos (data)`,
 ];
+
+// Colunas criadas depois da primeira versão. Só acrescenta: nunca apaga dados.
+const COLUNAS_NOVAS = { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT' };
+async function prepararBanco(env) {
+  await env.DB.batch(TABELAS.map((s) => env.DB.prepare(s)));
+  const { results } = await env.DB.prepare('PRAGMA table_info(produtos)').all();
+  const tem = new Set(results.map((c) => c.name));
+  for (const [nome, tipo] of Object.entries(COLUNAS_NOVAS)) {
+    if (tem.has(nome)) continue;
+    const cmds = [env.DB.prepare(`ALTER TABLE produtos ADD COLUMN ${nome} ${tipo}`)];
+    // o antigo "Inativo" vira data fim
+    if (nome === 'data_fim') cmds.push(env.DB.prepare("UPDATE produtos SET data_fim = date('now', '-3 hours') WHERE ativo = 0"));
+    try { await env.DB.batch(cmds); } catch (e) { if (!falhou(e, 'duplicate column')) throw e; } // outro acesso criou ao mesmo tempo
+  }
+}
 
 class Erro extends Error {
   constructor(status, msg) { super(msg); this.status = status; }
@@ -186,7 +203,28 @@ function dadosProduto(c) {
     inteiro(c.custo_cent, 'Custo de produção', 0),
     inteiro(c.venda_cent, 'Valor de venda', 0),
     inteiro(c.minimo ?? 0, 'Estoque mínimo', 0),
+    medida(c.altura, 'Altura'), medida(c.largura, 'Largura'), medida(c.espessura, 'Espessura'),
   ];
+}
+function medida(v, nome) { // em centímetros
+  if (v === null || v === undefined) return null;
+  if (typeof v !== 'number' || !(v > 0) || v > 10000) throw new Erro(400, `${nome}: valor inválido.`);
+  return v;
+}
+// c.imagem: ausente = não mexe, null = tira a foto, { imagem, mini } = troca a foto
+function comandosImagem(env, codigo, c) {
+  if (c.imagem === undefined) return [];
+  if (c.imagem === null) {
+    return [env.DB.prepare('DELETE FROM imagens WHERE produto_id = (SELECT id FROM produtos WHERE codigo = ?)').bind(codigo),
+      env.DB.prepare('UPDATE produtos SET imagem_em = NULL WHERE codigo = ?').bind(codigo)];
+  }
+  const foto = (v, max) => {
+    if (typeof v !== 'string' || v.length > max || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(v)) throw new Erro(400, 'Imagem inválida ou grande demais.');
+    return v;
+  };
+  return [env.DB.prepare(`INSERT INTO imagens (produto_id, imagem, mini) SELECT id, ?, ? FROM produtos WHERE codigo = ?
+      ON CONFLICT (produto_id) DO UPDATE SET imagem = excluded.imagem, mini = excluded.mini`).bind(foto(c.imagem.imagem, 900000), foto(c.imagem.mini, 60000), codigo),
+    env.DB.prepare('UPDATE produtos SET imagem_em = ? WHERE codigo = ?').bind(agora(), codigo)];
 }
 const agora = () => new Date().toISOString();
 const falhou = (e, trecho) => String(e && e.message).includes(trecho);
@@ -194,7 +232,7 @@ const falhou = (e, trecho) => String(e && e.message).includes(trecho);
 // ---------- produtos ----------
 async function inicio(env) {
   const [p, c, g] = await env.DB.batch([
-    env.DB.prepare('SELECT * FROM produtos ORDER BY nome COLLATE NOCASE'),
+    env.DB.prepare('SELECT p.*, EXISTS (SELECT 1 FROM venda_itens i WHERE i.produto_id = p.id) AS tem_venda FROM produtos p ORDER BY nome COLLATE NOCASE'),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas GROUP BY cliente ORDER BY u DESC LIMIT 300'),
     env.DB.prepare('SELECT dados FROM config WHERE id = 1'),
   ]);
@@ -202,7 +240,7 @@ async function inicio(env) {
 }
 async function inicioVendedor(env, vendedor) { // sem custos, parâmetros nem clientes dos outros
   const [p, c] = await env.DB.batch([
-    env.DB.prepare('SELECT id, codigo, nome, venda_cent, estoque, minimo, ativo FROM produtos WHERE ativo = 1 ORDER BY nome COLLATE NOCASE'),
+    env.DB.prepare('SELECT id, codigo, nome, venda_cent, estoque, minimo, ativo, altura, largura, espessura, data_fim, imagem_em FROM produtos ORDER BY nome COLLATE NOCASE'),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas WHERE vendedor = ? GROUP BY cliente ORDER BY u DESC LIMIT 300').bind(vendedor),
   ]);
   return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: [vendedor], pagamentos: PAGAMENTOS, vendedor };
@@ -211,11 +249,12 @@ async function criarProduto(env, c) {
   const d = dadosProduto(c);
   const qtd = inteiro(c.estoque ?? 0, 'Quantidade', 0);
   const data = dataValida(c.data);
-  const cmds = [env.DB.prepare('INSERT INTO produtos (codigo, nome, custo_cent, venda_cent, minimo, estoque, criado_em) VALUES (?,?,?,?,?,?,?)').bind(...d, qtd, agora())];
+  const cmds = [env.DB.prepare('INSERT INTO produtos (codigo, nome, custo_cent, venda_cent, minimo, altura, largura, espessura, estoque, criado_em) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(...d, qtd, agora())];
   if (qtd > 0) {
     cmds.push(env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, data, criado_em)
       SELECT id, 'entrada', ?, estoque, 'Estoque inicial', ?, ? FROM produtos WHERE codigo = ?`).bind(qtd, data, agora(), d[0]));
   }
+  cmds.push(...comandosImagem(env, d[0], c));
   try { await env.DB.batch(cmds); } catch (e) {
     if (falhou(e, 'UNIQUE')) throw new Erro(409, `Já existe um produto com o código ${d[0]}.`);
     throw e;
@@ -224,16 +263,36 @@ async function criarProduto(env, c) {
 }
 async function editarProduto(env, id, c) {
   const d = dadosProduto(c);
-  let r;
+  const fim = c.data_fim ? dataValida(c.data_fim) : null;
+  if (!await env.DB.prepare('SELECT 1 AS x FROM produtos WHERE id = ?').bind(id).first()) throw new Erro(404, 'Produto não encontrado.');
   try {
-    r = await env.DB.prepare('UPDATE produtos SET codigo=?, nome=?, custo_cent=?, venda_cent=?, minimo=?, ativo=? WHERE id=?')
-      .bind(...d, c.ativo ? 1 : 0, id).run();
+    await env.DB.batch([env.DB.prepare('UPDATE produtos SET codigo=?, nome=?, custo_cent=?, venda_cent=?, minimo=?, altura=?, largura=?, espessura=?, data_fim=? WHERE id=?').bind(...d, fim, id),
+      ...comandosImagem(env, d[0], c)]);
   } catch (e) {
     if (falhou(e, 'UNIQUE')) throw new Erro(409, `Já existe um produto com o código ${d[0]}.`);
     throw e;
   }
+  return { ok: true };
+}
+async function mudarDataFim(env, id, c) { // null volta a vender
+  const r = await env.DB.prepare('UPDATE produtos SET data_fim = ? WHERE id = ?').bind(c.data_fim ? dataValida(c.data_fim) : null, id).run();
   if (!r.meta.changes) throw new Erro(404, 'Produto não encontrado.');
   return { ok: true };
+}
+async function excluirProduto(env, id) { // só sem nenhuma venda, nem cancelada
+  const semVenda = 'NOT EXISTS (SELECT 1 FROM venda_itens WHERE produto_id = ?)';
+  await env.DB.batch(['movimentos WHERE produto_id', 'imagens WHERE produto_id', 'produtos WHERE id']
+    .map((t) => env.DB.prepare(`DELETE FROM ${t} = ? AND ${semVenda}`).bind(id, id)));
+  if (await env.DB.prepare('SELECT 1 AS x FROM produtos WHERE id = ?').bind(id).first()) throw new Erro(409, 'Este produto já tem venda registrada e não pode ser excluído. Use a data fim.');
+  return { ok: true };
+}
+async function listarMinis(env) {
+  return { minis: (await env.DB.prepare('SELECT i.produto_id, i.mini, p.imagem_em FROM imagens i JOIN produtos p ON p.id = i.produto_id').all()).results };
+}
+async function verImagem(env, id) {
+  const r = await env.DB.prepare('SELECT imagem FROM imagens WHERE produto_id = ?').bind(id).first();
+  if (!r) throw new Erro(404, 'Este produto não tem foto.');
+  return r;
 }
 async function movimentar(env, c) {
   const id = inteiro(c.produto_id, 'Produto', 1);
@@ -291,7 +350,7 @@ async function criarVenda(env, c) {
     itens.set(id, (itens.get(id) || 0) + inteiro(i.qtd, 'Quantidade', 1, 100000));
   }
   const ids = [...itens.keys()];
-  const { results } = await env.DB.prepare(`SELECT * FROM produtos WHERE ativo = 1 AND id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+  const { results } = await env.DB.prepare(`SELECT * FROM produtos WHERE (data_fim IS NULL OR data_fim > ?) AND id IN (${ids.map(() => '?').join(',')})`).bind(data, ...ids).all();
   if (results.length !== ids.length) throw new Erro(409, 'Um dos produtos não está mais disponível. Atualize a tela.');
 
   let subtotal = 0, custo = 0;
@@ -410,7 +469,7 @@ async function rotear(req, env) {
   if (rota === 'GET ') return { servico: 'Coisas 3D Gestão', ok: true };
   if (!env.DB) throw new Erro(500, 'Falta ligar o banco D1 ao Worker com o nome DB.');
   if (!tabelasProntas) {
-    await env.DB.batch(TABELAS.map((s) => env.DB.prepare(s)));
+    await prepararBanco(env);
     tabelasProntas = true;
   }
   let corpo = {};
@@ -420,18 +479,22 @@ async function rotear(req, env) {
   }
   if (rota === 'POST /entrar') return entrar(req, env, corpo);
   const quem = await exigirLogin(req, env);
+  let m;
+  if (rota === 'GET /minis') return listarMinis(env);
+  if ((m = /^GET \/produtos\/(\d+)\/imagem$/.exec(rota))) return verImagem(env, +m[1]);
   if (!quem.gestor) {
     if (rota === 'GET /inicio') return inicioVendedor(env, quem.vendedor);
     if (rota === 'POST /vendas') return criarVenda(env, { ...corpo, vendedor: quem.vendedor, desconto_cent: 0 });
     throw new Erro(403, 'Esta área é só para a gestão.');
   }
-  let m;
   if (rota === 'GET /acessos') return listarAcessos(env);
   if (rota === 'POST /acessos') return criarAcesso(env, corpo);
   if (rota === 'POST /acessos/cancelar') return cancelarAcesso(env, corpo);
   if (rota === 'GET /inicio') return inicio(env);
   if (rota === 'POST /produtos') return criarProduto(env, corpo);
   if ((m = /^PUT \/produtos\/(\d+)$/.exec(rota))) return editarProduto(env, +m[1], corpo);
+  if ((m = /^PUT \/produtos\/(\d+)\/data-fim$/.exec(rota))) return mudarDataFim(env, +m[1], corpo);
+  if ((m = /^POST \/produtos\/(\d+)\/excluir$/.exec(rota))) return excluirProduto(env, +m[1]);
   if (rota === 'POST /movimentos') return movimentar(env, corpo);
   if (rota === 'GET /movimentos') return listarMovimentos(env, url.searchParams);
   if (rota === 'POST /vendas') return criarVenda(env, corpo);

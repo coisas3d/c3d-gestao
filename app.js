@@ -53,7 +53,29 @@ async function api(metodo, rota, corpo) {
 }
 let relogio;
 function avisar(t) { $('#aviso').textContent = t; clearTimeout(relogio); relogio = setTimeout(() => { $('#aviso').textContent = ''; }, 5000); }
-async function recarregar() { E = await api('GET', '/inicio'); }
+async function recarregar() {
+  E = await api('GET', '/inicio');
+  // busca as miniaturas só quando alguma foto é nova ou mudou
+  if (E.produtos.some((p) => p.imagem_em && minis.get(p.id)?.em !== p.imagem_em)) {
+    try { minis = new Map((await api('GET', '/minis')).minis.map((m) => [m.produto_id, { em: m.imagem_em, src: m.mini }])); } catch (e) { if (!token) throw e; }
+  }
+}
+let minis = new Map();
+const aVenda = (p, dia = hoje()) => !p.data_fim || dia < p.data_fim;
+const foto = (p) => (p.imagem_em && minis.has(p.id) ? `<img class="mini" src="${esc(minis.get(p.id).src)}" alt="">` : '<span class="mini"></span>');
+const fotoAbre = (p) => (p.imagem_em && minis.has(p.id) ? `<button type="button" class="abre" data-foto="${p.id}" aria-label="Ver foto de ${esc(p.nome)}">${foto(p)}</button>` : foto(p));
+const tamanho = (p) => { // Altura x Largura x Espessura
+  const l = [['A', p.altura], ['L', p.largura], ['E', p.espessura]].filter((x) => x[1]).map(([n, v]) => `${n} ${String(v).replace('.', ',')}`);
+  return l.length ? l.join(' × ') + ' cm' : '';
+};
+async function verFoto(id) {
+  const p = E.produtos.find((x) => x.id === id);
+  try {
+    const { imagem } = await api('GET', `/produtos/${id}/imagem`);
+    janela(`<h2>${esc(p.nome)}</h2><img class="grande" src="${esc(imagem)}" alt="Foto de ${esc(p.nome)}"><p class="erro"></p><div class="acoes"><button type="button" data-fechar>Fechar</button></div>`, async () => {});
+  } catch (e) { avisar(e.message); }
+}
+document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-foto]'); if (b) verFoto(+b.dataset.foto); });
 
 // ---------- login e navegação ----------
 function sair() {
@@ -161,8 +183,8 @@ function telaConsulta() {
   $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1></div><section class="cartao"><input id="busca" type="search" placeholder="Buscar por código ou nome" aria-label="Buscar produto"><div id="res"></div></section>`;
   const mostrar = () => {
     const t = semAcento($('#busca').value.trim());
-    $('#res').innerHTML = tabela(['Produto', '#Preço', '#Saldo'], E.produtos.filter((p) => !t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))
-      .map((p) => `<tr><td>${esc(p.nome)}<br><span class="fraco pequeno">Cód. ${p.codigo}</span></td><td class="n">${p.venda_cent ? reais(p.venda_cent) : '--'}</td><td class="n"><b class="${p.estoque ? '' : 'zero'}">${p.estoque || 'Zerado'}</b></td></tr>`), 'Nenhum produto encontrado.');
+    $('#res').innerHTML = tabela(['', 'Produto', '#Preço', '#Saldo'], E.produtos.filter((p) => aVenda(p)).filter((p) => !t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))
+      .map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${esc(p.nome)}<br><span class="fraco pequeno">Cód. ${p.codigo}${tamanho(p) ? `<br>${tamanho(p)}` : ''}</span></td><td class="n">${p.venda_cent ? reais(p.venda_cent) : '--'}</td><td class="n"><b class="${p.estoque ? '' : 'zero'}">${p.estoque || 'Zerado'}</b></td></tr>`), 'Nenhum produto encontrado.');
   };
   $('#busca').oninput = mostrar; mostrar();
 }
@@ -194,6 +216,7 @@ function telaVender() {
   f.oninput = (ev) => {
     if (['vendedor', 'cliente', 'data', 'pagamento', 'desconto'].includes(ev.target.name)) pedido[ev.target.name] = ev.target.value;
     if (ev.target.name === 'desconto') mostrarTotal();
+    if (ev.target.name === 'data' && pedido.data) { conferirItens(); listarParaVenda(); mostrarCarrinho(); }
   };
   f.onsubmit = (ev) => { ev.preventDefault(); conferirPedido(); };
   $('#busca').oninput = listarParaVenda;
@@ -207,12 +230,17 @@ function telaVender() {
     mudarQtd(id, pedido.itens.get(id) + +b.dataset.d);
   };
   $('#carrinho').onchange = (ev) => mudarQtd(+ev.target.closest('li').dataset.id, Math.floor(+ev.target.value) || 0);
-  // tira do pedido o que foi desativado ou ajusta o que ficou sem saldo
-  for (const [id, q] of pedido.itens) {
-    const p = E.produtos.find((x) => x.id === id && x.ativo);
-    if (!p || p.estoque < 1) pedido.itens.delete(id); else if (q > p.estoque) pedido.itens.set(id, p.estoque);
-  }
+  conferirItens();
   listarParaVenda(); mostrarCarrinho();
+}
+// tira do pedido o que não é vendido na data escolhida e ajusta o que ficou sem saldo, sempre avisando
+function conferirItens() {
+  const fora = [];
+  for (const [id, q] of pedido.itens) {
+    const p = E.produtos.find((x) => x.id === id);
+    if (!p || p.estoque < 1 || !aVenda(p, pedido.data)) { pedido.itens.delete(id); fora.push(p ? p.nome : 'um produto'); } else if (q > p.estoque) { pedido.itens.set(id, p.estoque); fora.push(p.nome); }
+  }
+  if (fora.length) avisar(`Confira o pedido: mudou a disponibilidade de ${fora.join(', ')}.`);
 }
 function mudarQtd(id, q) {
   const p = E.produtos.find((x) => x.id === id);
@@ -222,11 +250,11 @@ function mudarQtd(id, q) {
 }
 function listarParaVenda() {
   const t = semAcento($('#busca').value.trim());
-  const l = E.produtos.filter((p) => p.ativo && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t)));
+  const l = E.produtos.filter((p) => aVenda(p, pedido.data || hoje()) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t)));
   $('#lista').innerHTML = l.map((p) => {
     const s = p.estoque - (pedido.itens.get(p.id) || 0);
-    return `<li><button type="button" data-id="${p.id}" ${s < 1 || !p.venda_cent ? 'disabled' : ''}><b>${esc(p.nome)}</b><b class="num dir">${reais(p.venda_cent)}</b>
-      <span class="fraco pequeno">Cód. ${p.codigo}</span><span class="pequeno dir ${classeSaldo(p, s)}">${!p.venda_cent ? 'Falta o valor de venda' : s < 1 ? 'Sem saldo' : `Saldo: ${s}`}</span></button></li>`;
+    return `<li><button type="button" data-id="${p.id}" ${s < 1 || !p.venda_cent ? 'disabled' : ''}>${foto(p)}<b>${esc(p.nome)}</b><b class="num dir">${reais(p.venda_cent)}</b>
+      <span class="fraco pequeno">Cód. ${p.codigo}${tamanho(p) ? ` · ${tamanho(p)}` : ''}</span><span class="pequeno dir ${classeSaldo(p, s)}">${!p.venda_cent ? 'Falta o valor de venda' : s < 1 ? 'Sem saldo' : `Saldo: ${s}`}</span></button></li>`;
   }).join('') || `<li class="vazio">${E.produtos.length ? 'Nenhum produto encontrado.' : 'Cadastre os produtos na tela Estoque.'}</li>`;
 }
 const itensPedido = () => [...pedido.itens].map(([id, q]) => ({ p: E.produtos.find((x) => x.id === id), q }));
@@ -403,46 +431,97 @@ function verVenda(v) {
 function telaEstoque() {
   $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1><button id="novo" class="principal nao-imprimir">Cadastrar produto</button><button id="mov" class="nao-imprimir">Entrada ou saída</button><button id="importar" class="nao-imprimir">Importar planilha</button>${botoesRelatorio}</div>
   <form id="filtros" class="cartao grade nao-imprimir"><label>Buscar <input type="search" name="busca" placeholder="Código ou nome"></label>
-  <label>Mostrar <select name="ver"><option value="ativos">Produtos ativos</option><option value="baixo">Estoque baixo ou zerado</option><option value="inativos">Inativos</option></select></label></form><div id="res"></div>`;
+  <label>Mostrar <select name="ver"><option value="ativos">À venda</option><option value="baixo">Estoque baixo ou zerado</option><option value="fim">Com data fim</option><option value="">Todos</option></select></label></form><div id="res"></div>`;
   $('#filtros').oninput = mostrarEstoque; $('#filtros').onsubmit = (ev) => ev.preventDefault();
   $('#novo').onclick = () => editarProduto(); $('#mov').onclick = () => movimentar(); $('#importar').onclick = importar;
   $('#imprimir').onclick = () => print();
-  $('#csv').onclick = () => baixarCSV(`estoque_${hoje()}.csv`, [['Código', 'Nome', 'Custo', 'Venda', 'Quantidade', 'Mínimo', 'Total em custo', 'Total em venda'],
-    ...estoqueFiltrado().map((p) => [p.codigo, p.nome, decimal(p.custo_cent), decimal(p.venda_cent), p.estoque, p.minimo, decimal(p.custo_cent * p.estoque), decimal(p.venda_cent * p.estoque)])]);
+  $('#csv').onclick = () => baixarCSV(`estoque_${hoje()}.csv`, [['Código', 'Nome', 'Custo', 'Venda', 'Quantidade', 'Mínimo', 'Altura (cm)', 'Largura (cm)', 'Espessura (cm)', 'Data fim', 'Total em custo', 'Total em venda'],
+    ...estoqueFiltrado().map((p) => [p.codigo, p.nome, decimal(p.custo_cent), decimal(p.venda_cent), p.estoque, p.minimo, cm(p.altura), cm(p.largura), cm(p.espessura), p.data_fim ? dataBR(p.data_fim) : '', decimal(p.custo_cent * p.estoque), decimal(p.venda_cent * p.estoque)])]);
   $('#tela').onclick = (ev) => {
-    const b = ev.target.closest('[data-ed],[data-mv]'); if (!b) return;
-    if (b.dataset.ed) editarProduto(E.produtos.find((p) => p.id === +b.dataset.ed)); else movimentar(+b.dataset.mv);
+    const b = ev.target.closest('[data-ed],[data-mv],[data-ex],[data-fim]'); if (!b) return;
+    const p = E.produtos.find((x) => x.id === +(b.dataset.ex || b.dataset.fim));
+    if (b.dataset.ex) excluir(p); else if (b.dataset.fim) dataFim(p); else if (b.dataset.ed) editarProduto(E.produtos.find((p) => p.id === +b.dataset.ed)); else movimentar(+b.dataset.mv);
   };
   mostrarEstoque();
 }
 function estoqueFiltrado() {
   const f = $('#filtros'), t = semAcento(f.busca.value.trim()), ver = f.ver.value;
-  return E.produtos.filter((p) => (ver === 'inativos' ? !p.ativo : p.ativo) && (ver !== 'baixo' || p.estoque <= p.minimo) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t)));
+  return E.produtos.filter((p) => (ver === 'fim' ? p.data_fim : !ver || aVenda(p)) && (ver !== 'baixo' || p.estoque <= p.minimo) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t)));
 }
 function mostrarEstoque() {
   const l = estoqueFiltrado(), c = soma(l, (p) => p.custo_cent * p.estoque), v = soma(l, (p) => p.venda_cent * p.estoque);
   $('#res').innerHTML = `<p class="so-impressao">Posição em ${dataBR(hoje())}</p>` + kpi([['Produtos', l.length], ['Peças em estoque', soma(l, (p) => p.estoque)], ['Valor em custo', reais(c)], ['Valor em venda', reais(v)], ['Baixo ou zerado', l.filter((p) => p.estoque <= p.minimo).length]]) +
-    `<section class="cartao">${tabela(['Código', 'Produto', '#Custo', '#Venda', '#Margem', '#Saldo', ''], l.map((p) => `<tr><td>${p.codigo}</td><td>${esc(p.nome)}</td><td class="n">${reais(p.custo_cent)}</td><td class="n">${reais(p.venda_cent)}</td><td class="n">${pct((p.venda_cent - p.custo_cent) / p.venda_cent)}</td><td class="n"><b>${p.estoque}</b>${p.estoque <= p.minimo ? `<br><span class="pequeno ${classeSaldo(p)}">${p.estoque ? 'Baixo' : 'Zerado'}</span>` : ''}</td><td class="n"><button data-mv="${p.id}">Movimentar</button> <button data-ed="${p.id}">Editar</button></td></tr>`), 'Nenhum produto aqui.')}</section>`;
+    `<section class="cartao">${tabela(['', 'Código', 'Produto', '#Custo', '#Venda', '#Margem', '#Saldo', ''], l.map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${p.codigo}</td><td>${esc(p.nome)}${tamanho(p) ? `<br><span class="fraco pequeno">${tamanho(p)}</span>` : ''}${p.data_fim ? `<br><span class="zero pequeno">${aVenda(p) ? 'Sai de venda em' : 'Fora de venda desde'} ${dataBR(p.data_fim)}</span>` : ''}</td><td class="n">${reais(p.custo_cent)}</td><td class="n">${reais(p.venda_cent)}</td><td class="n">${pct((p.venda_cent - p.custo_cent) / p.venda_cent)}</td><td class="n"><b>${p.estoque}</b>${p.estoque <= p.minimo ? `<br><span class="pequeno ${classeSaldo(p)}">${p.estoque ? 'Baixo' : 'Zerado'}</span>` : ''}</td><td class="n"><button data-mv="${p.id}">Movimentar</button> <button data-ed="${p.id}">Editar</button> ${p.tem_venda || p.data_fim ? `<button data-fim="${p.id}">Data fim</button>` : ''}${p.tem_venda ? '' : ` <button class="perigo" data-ex="${p.id}">Excluir</button>`}</td></tr>`), 'Nenhum produto aqui.')}</section>`;
+}
+const cm = (v) => (v ? String(v).replace('.', ',') : '');
+function lerMedida(v, nome) {
+  const n = Number(String(v ?? '').trim().replace(',', '.'));
+  if (!String(v ?? '').trim()) return null;
+  if (!(n > 0)) throw new Error(`${nome}: valor inválido.`);
+  return n;
+}
+function excluir(p) {
+  janela(`<h2>Excluir este produto?</h2><p style="margin:0"><b>${esc(p.nome)}</b> (código ${p.codigo}) será apagado, junto com a foto e as entradas e saídas dele${p.estoque ? `, inclusive as ${p.estoque} peças em estoque` : ''}. Não dá para desfazer.</p>
+    <p class="fraco pequeno" style="margin:0">Só é possível porque ele nunca foi vendido.</p><p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Voltar</button><button class="perigo">Sim, excluir</button></div>`, async () => {
+    await api('POST', `/produtos/${p.id}/excluir`, {});
+    avisar(`${p.nome} foi excluído.`); navegar();
+  });
+}
+function dataFim(p) {
+  const f = janela(`<h2>Data fim</h2><p style="margin:0"><b>${esc(p.nome)}</b> (código ${p.codigo})</p>
+    <label>Não vender mais a partir de <input type="date" name="fim" value="${p.data_fim || hoje()}" required></label>
+    <p class="fraco pequeno" style="margin:0">O produto sai da tela de venda nesse dia. O saldo, o histórico e os relatórios continuam guardados.</p>
+    <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Voltar</button>${p.data_fim ? '<button type="button" id="voltar">Tirar data fim e voltar a vender</button>' : ''}<button class="principal">Salvar data fim</button></div>`, async (f) => {
+    await api('PUT', `/produtos/${p.id}/data-fim`, { data_fim: f.fim.value }); avisar('Data fim salva.'); navegar();
+  });
+  if (p.data_fim) $('#voltar', f).onclick = async () => {
+    try { await api('PUT', `/produtos/${p.id}/data-fim`, { data_fim: null }); $('#dlg').close(); avisar(`${p.nome} voltou a ser vendido.`); navegar(); } catch (e) { $('.erro', f).textContent = e.message; }
+  };
+}
+// Reduz a foto no aparelho antes de enviar, para ficar leve
+async function prepararFoto(arq) {
+  let b; try { b = await createImageBitmap(arq); } catch { throw new Error('Não consegui abrir esta imagem. Use JPG ou PNG.'); }
+  const gerar = (w, h, sx, sy, sw, sh, q) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(b, sx, sy, sw, sh, 0, 0, w, h);
+    return c.toDataURL('image/jpeg', q);
+  };
+  const k = Math.min(1, 900 / Math.max(b.width, b.height)), l = Math.min(b.width, b.height);
+  return { imagem: gerar(Math.max(1, Math.round(b.width * k)), Math.max(1, Math.round(b.height * k)), 0, 0, b.width, b.height, 0.82), mini: gerar(144, 144, (b.width - l) / 2, (b.height - l) / 2, l, l, 0.75) };
 }
 function lerInteiro(v, nome) { const s = String(v).trim(); if (!/^\d+$/.test(s)) throw new Error(`${nome}: use só números inteiros.`); return Number(s); }
 function lerDinheiro(v, nome) { const c = centavos(v); if (!String(v).trim() || isNaN(c)) throw new Error(`${nome}: valor inválido.`); return c; }
 function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
-  janela(`<h2>${p ? 'Editar produto' : 'Cadastrar produto'}</h2>
+  const base = p || ini;
+  let nova; // undefined: não mexe; null: tira; objeto: foto nova
+  const f = janela(`<h2>${p ? 'Editar produto' : 'Cadastrar produto'}</h2>
     <label>Código (só números) <input name="codigo" inputmode="numeric" required value="${p ? p.codigo : ''}"></label>
-    <label>Nome <input name="nome" maxlength="120" required value="${esc(p?.nome ?? ini.nome)}"></label>
-    <div class="grade"><label>Custo de produção (R$) <input name="custo" inputmode="decimal" required value="${p || ini.nome ? decimal((p || ini).custo_cent) : ''}"></label>
-    <label>Valor de venda (R$) <input name="venda" inputmode="decimal" required value="${p || ini.nome ? decimal((p || ini).venda_cent) : ''}"></label></div>
+    <label>Nome <input name="nome" maxlength="120" required value="${esc(base.nome)}"></label>
+    <div class="grade"><label>Custo de produção (R$) <input name="custo" inputmode="decimal" required value="${base.nome ? decimal(base.custo_cent) : ''}"></label>
+    <label>Valor de venda (R$) <input name="venda" inputmode="decimal" required value="${base.nome ? decimal(base.venda_cent) : ''}"></label></div>
     <div class="grade">${p ? '' : '<label>Quantidade em estoque <input name="estoque" inputmode="numeric" value="0"></label>'}
     <label>Avisar quando chegar a <input name="minimo" inputmode="numeric" value="${p ? p.minimo : 0}"></label></div>
-    ${p ? `<p class="fraco pequeno" style="margin:0">Saldo atual: ${p.estoque}. Para mudar, use Movimentar.</p><label>Situação <select name="ativo"><option value="1">Ativo</option><option value="" ${p.ativo ? '' : 'selected'}>Inativo (não aparece na venda)</option></select></label>` : ''}${acoes('Salvar')}`, async (f) => {
-    const c = { codigo: lerInteiro(f.codigo.value, 'Código'), nome: f.nome.value, custo_cent: lerDinheiro(f.custo.value, 'Custo'), venda_cent: lerDinheiro(f.venda.value, 'Venda'), minimo: lerInteiro(f.minimo.value, 'Aviso') };
-    if (p) await api('PUT', `/produtos/${p.id}`, { ...c, ativo: !!f.ativo.value });
+    <fieldset><legend>Tamanho em centímetros (opcional)</legend><div class="grade tres"><label>Altura <input name="altura" inputmode="decimal" value="${cm(p?.altura)}"></label><label>Largura <input name="largura" inputmode="decimal" value="${cm(p?.largura)}"></label><label>Espessura <input name="espessura" inputmode="decimal" value="${cm(p?.espessura)}"></label></div></fieldset>
+    <div class="campo-foto"><span id="previa">${p ? foto(p) : '<span class="mini"></span>'}</span><div><label>Foto (opcional) <input type="file" name="foto" accept="image/*"></label><button type="button" class="texto" id="tirar" ${p?.imagem_em ? '' : 'hidden'}>Tirar foto do cadastro</button></div></div>
+    ${p ? `<p class="fraco pequeno" style="margin:0">Saldo atual: ${p.estoque}. Para mudar, use Movimentar.</p><label>Data fim: não vender a partir de (vazio = sem data fim) <input type="date" name="fim" value="${p.data_fim || ''}"></label>` : ''}${acoes('Salvar')}`, async (f) => {
+    if (nova instanceof Promise) nova = await nova;
+    const c = { codigo: lerInteiro(f.codigo.value, 'Código'), nome: f.nome.value, custo_cent: lerDinheiro(f.custo.value, 'Custo'), venda_cent: lerDinheiro(f.venda.value, 'Venda'), minimo: lerInteiro(f.minimo.value, 'Aviso'),
+      altura: lerMedida(f.altura.value, 'Altura'), largura: lerMedida(f.largura.value, 'Largura'), espessura: lerMedida(f.espessura.value, 'Espessura'), imagem: nova };
+    if (p) await api('PUT', `/produtos/${p.id}`, { ...c, data_fim: f.fim.value || null });
     else await api('POST', '/produtos', { ...c, estoque: lerInteiro(f.estoque.value, 'Quantidade'), data: hoje() });
     avisar('Produto salvo.'); navegar();
   });
+  const previa = (src) => { $('#previa', f).innerHTML = src ? `<img class="mini" src="${src}" alt="Prévia da foto">` : '<span class="mini"></span>'; $('#tirar', f).hidden = !src; };
+  f.foto.onchange = async () => {
+    const arq = f.foto.files[0]; if (!arq) return;
+    $('.erro', f).textContent = '';
+    const minha = prepararFoto(arq); minha.catch(() => {}); nova = minha;
+    try { const r = await minha; if (nova === minha) nova = r; previa(r.mini); } catch (e) { nova = undefined; f.foto.value = ''; $('.erro', f).textContent = e.message; }
+  };
+  $('#tirar', f).onclick = () => { nova = p?.imagem_em ? null : undefined; f.foto.value = ''; previa(''); };
 }
 function movimentar(id) {
-  const lista = E.produtos.filter((p) => p.ativo || p.id === id);
+  const lista = E.produtos.filter((p) => aVenda(p) || p.id === id);
   if (!lista.length) { avisar('Cadastre um produto primeiro.'); return; }
   const f = janela(`<h2>Movimentar estoque</h2>
     <label>Produto <select name="produto">${lista.map((p) => `<option value="${p.id}" ${p.id === id ? 'selected' : ''}>${p.codigo} - ${esc(p.nome)} (saldo ${p.estoque})</option>`).join('')}</select></label>
@@ -471,7 +550,7 @@ function lerCSV(t) {
   return linhas.filter((l) => l.some((v) => v.trim()));
 }
 function importar() {
-  janela(`<h2>Importar produtos</h2><p style="margin:0">Arquivo CSV com as colunas, nesta ordem: Código; Nome; Custo; Venda; Quantidade; Mínimo. A primeira linha é o título.</p>
+  janela(`<h2>Importar produtos</h2><p style="margin:0">Arquivo CSV com as colunas, nesta ordem: Código; Nome; Custo; Venda; Quantidade; Mínimo; Altura; Largura; Espessura. As quatro últimas podem faltar. A primeira linha é o título.</p>
     <p class="fraco pequeno" style="margin:0">Só cadastra produtos novos. Códigos que já existem não são alterados.</p>
     <label>Arquivo <input type="file" name="arq" accept=".csv,text/csv" required></label>${acoes('Importar')}`, async (f) => {
     const buf = await f.arq.files[0].arrayBuffer(); let t;
@@ -479,7 +558,7 @@ function importar() {
     const erros = []; let n = 0;
     for (const [i, l] of lerCSV(t).slice(1).entries()) {
       try {
-        await api('POST', '/produtos', { codigo: lerInteiro(l[0], 'Código'), nome: l[1], custo_cent: lerDinheiro(l[2], 'Custo'), venda_cent: lerDinheiro(l[3], 'Venda'), estoque: lerInteiro(l[4] || '0', 'Quantidade'), minimo: lerInteiro(l[5] || '0', 'Mínimo'), data: hoje() });
+        await api('POST', '/produtos', { codigo: lerInteiro(l[0], 'Código'), nome: l[1], custo_cent: lerDinheiro(l[2], 'Custo'), venda_cent: lerDinheiro(l[3], 'Venda'), estoque: lerInteiro(l[4] || '0', 'Quantidade'), minimo: lerInteiro(l[5] || '0', 'Mínimo'), altura: lerMedida(l[6], 'Altura'), largura: lerMedida(l[7], 'Largura'), espessura: lerMedida(l[8], 'Espessura'), data: hoje() });
         n++;
       } catch (e) { if (!token) throw e; erros.push(`Linha ${i + 2}: ${e.message}`); }
     }

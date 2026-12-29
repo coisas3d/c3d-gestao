@@ -27,6 +27,7 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 - **Orçar:** calcula o preço da peça, gera a mensagem para o cliente e guarda os orçamentos. Os custos ficam em Parâmetros, no banco, e não neste repositório.
 - **Vendas:** relatórios com filtros, e cancelamento de pedido (os itens voltam para o estoque).
 - **Estoque:** cadastro, entradas, saídas, contagem e importação de CSV.
+- **Excluir ou data fim:** produto sem venda pode ser excluído. Com venda, só recebe data fim, que pode ser retirada depois.
 - **Movimentos:** histórico de tudo que entrou e saiu.
 
 ## Acessos

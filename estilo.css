@@ -43,7 +43,13 @@ fieldset{border:0;padding:0;margin:0;min-width:0}legend{font-size:.9rem;font-wei
 .opcoes input:focus-visible+span{outline:3px solid var(--laranja);outline-offset:2px}
 .lista{list-style:none;margin:.75rem 0 0;padding:0;max-height:58vh;overflow:auto}
 .lista li,.carrinho li{border-top:1px solid var(--linha)}
-.lista button{width:100%;border:0;border-radius:0;display:grid;grid-template-columns:1fr auto;gap:0 1rem;text-align:left;padding:.65rem .5rem;font-weight:400}
+.lista button{width:100%;border:0;border-radius:0;display:grid;grid-template-columns:52px 1fr auto;gap:0 .8rem;text-align:left;padding:.65rem .5rem;font-weight:400}
+.lista .mini{grid-row:span 2;align-self:center}
+.mini{display:block;width:52px;height:52px;border-radius:6px;object-fit:cover;background:#eeebe7}
+.cf{width:68px}button.abre{padding:0;border:0;min-height:0;background:none;display:block}
+.grande{max-width:100%;max-height:65vh;margin:auto;border-radius:6px}
+.campo-foto{display:grid;grid-template-columns:auto 1fr;gap:.8rem;align-items:center}.campo-foto .mini{width:84px;height:84px}
+.grade.tres{grid-template-columns:repeat(3,minmax(0,1fr))}
 .lista b,.carrinho b{overflow-wrap:anywhere}
 .dir{text-align:right}
 .baixo{color:var(--laranja-tx);font-weight:600}.zero{color:var(--erro);font-weight:600}
@@ -104,10 +110,10 @@ details .pilha{padding-top:.5rem}
  .venda{grid-template-columns:minmax(0,1fr)}.lista{max-height:320px}
  header{padding:.4rem .5rem;gap:.25rem}header img{display:none}nav{justify-content:space-between;gap:0}nav a{padding:.6rem .2rem;font-size:.84rem}
  header button.texto{font-size:.84rem;padding:.3rem;font-weight:400}
- .topo h1{width:100%}.grade,.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpis strong{font-size:1.15rem}
+ .topo h1{width:100%}.grade:not(.tres),.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpis strong{font-size:1.15rem}
 }
 @media print{
  header,.nao-imprimir,#aviso,td button{display:none!important}body{background:#fff;font-size:11pt}
- #tela{padding:0;max-width:none}.so-impressao{display:block}.cartao,.kpis div{break-inside:avoid}.rolar{overflow:visible}
+ #tela{padding:0;max-width:none}.so-impressao{display:block}.cartao,.kpis div{break-inside:avoid}td button.abre{display:block!important}.rolar{overflow:visible}
  .barra,.col i{print-color-adjust:exact;-webkit-print-color-adjust:exact}
 }
