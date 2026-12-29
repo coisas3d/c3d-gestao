@@ -64,8 +64,8 @@ let minis = new Map();
 const aVenda = (p, dia = hoje()) => !p.data_fim || dia < p.data_fim;
 const foto = (p) => (p.imagem_em && minis.has(p.id) ? `<img class="mini" src="${esc(minis.get(p.id).src)}" alt="">` : '<span class="mini"></span>');
 const fotoAbre = (p) => (p.imagem_em && minis.has(p.id) ? `<button type="button" class="abre" data-foto="${p.id}" aria-label="Ver foto de ${esc(p.nome)}">${foto(p)}</button>` : foto(p));
-const tamanho = (p) => { // Altura x Largura x Espessura
-  const l = [['A', p.altura], ['L', p.largura], ['E', p.espessura]].filter((x) => x[1]).map(([n, v]) => `${n} ${String(v).replace('.', ',')}`);
+const tamanho = (p) => { // Altura x Largura x Profundidade (a coluna no banco se chama espessura)
+  const l = [['A', p.altura], ['L', p.largura], ['P', p.espessura]].filter((x) => x[1]).map(([n, v]) => `${n} ${String(v).replace('.', ',')}`);
   return l.length ? l.join(' × ') + ' cm' : '';
 };
 async function verFoto(id) {
@@ -201,7 +201,7 @@ function telaVender() {
       <input id="busca" type="search" placeholder="Buscar por código ou nome" aria-label="Buscar produto">
       <ul class="lista" id="lista"></ul></section>
     <form id="f-venda" class="cartao pilha" novalidate>
-      ${E.vendedor ? '' : `<fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedores, pedido.vendedor)}</fieldset>`}
+      <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedor ? [E.vendedor] : E.vendedores, pedido.vendedor)}</fieldset>
       <label>Cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(pedido.cliente)}"></label>
       <label>Data da venda <input type="date" name="data" value="${pedido.data}"></label>
       <div><h2>Itens do pedido</h2><ul class="carrinho" id="carrinho"></ul></div>
@@ -458,7 +458,7 @@ function telaEstoque() {
   $('#filtros').oninput = mostrarEstoque; $('#filtros').onsubmit = (ev) => ev.preventDefault();
   $('#novo').onclick = () => editarProduto(); $('#mov').onclick = () => movimentar(); $('#importar').onclick = importar;
   $('#imprimir').onclick = () => print();
-  $('#csv').onclick = () => baixarCSV(`estoque_${hoje()}.csv`, [['Código', 'Nome', 'Custo', 'Venda', 'Quantidade', 'Mínimo', 'Altura (cm)', 'Largura (cm)', 'Espessura (cm)', 'Data fim', 'Total em custo', 'Total em venda'],
+  $('#csv').onclick = () => baixarCSV(`estoque_${hoje()}.csv`, [['Código', 'Nome', 'Custo', 'Venda', 'Quantidade', 'Mínimo', 'Altura (cm)', 'Largura (cm)', 'Profundidade (cm)', 'Data fim', 'Total em custo', 'Total em venda'],
     ...estoqueFiltrado().map((p) => [p.codigo, p.nome, decimal(p.custo_cent), decimal(p.venda_cent), p.estoque, p.minimo, cm(p.altura), cm(p.largura), cm(p.espessura), p.data_fim ? dataBR(p.data_fim) : '', decimal(p.custo_cent * p.estoque), decimal(p.venda_cent * p.estoque)])]);
   $('#tela').onclick = (ev) => {
     const b = ev.target.closest('[data-ed],[data-mv],[data-ex],[data-fim]'); if (!b) return;
@@ -518,18 +518,18 @@ function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
   const base = p || ini;
   let nova; // undefined: não mexe; null: tira; objeto: foto nova
   const f = janela(`<h2>${p ? 'Editar produto' : 'Cadastrar produto'}</h2>
-    <label>Código (só números) <input name="codigo" inputmode="numeric" required value="${p ? p.codigo : ''}"></label>
+    <label>Código (só números) <input name="codigo" inputmode="numeric" required value="${base.codigo ?? ''}"></label>
     <label>Nome <input name="nome" maxlength="120" required value="${esc(base.nome)}"></label>
     <div class="grade"><label>Custo de produção (R$) <input name="custo" inputmode="decimal" required value="${base.nome ? decimal(base.custo_cent) : ''}"></label>
     <label>Valor de venda (R$) <input name="venda" inputmode="decimal" required value="${base.nome ? decimal(base.venda_cent) : ''}"></label></div>
     <div class="grade">${p ? '' : '<label>Quantidade em estoque <input name="estoque" inputmode="numeric" value="0"></label>'}
     <label>Avisar quando chegar a <input name="minimo" inputmode="numeric" value="${p ? p.minimo : 0}"></label></div>
-    <fieldset><legend>Tamanho em centímetros (opcional)</legend><div class="grade tres"><label>Altura <input name="altura" inputmode="decimal" value="${cm(p?.altura)}"></label><label>Largura <input name="largura" inputmode="decimal" value="${cm(p?.largura)}"></label><label>Espessura <input name="espessura" inputmode="decimal" value="${cm(p?.espessura)}"></label></div></fieldset>
+    <fieldset><legend>Tamanho em centímetros (opcional)</legend><div class="grade tres"><label>Altura <input name="altura" inputmode="decimal" value="${cm(base.altura)}"></label><label>Largura <input name="largura" inputmode="decimal" value="${cm(base.largura)}"></label><label>Profundidade <input name="espessura" inputmode="decimal" value="${cm(base.espessura)}"></label></div></fieldset>
     <div class="campo-foto"><span id="previa">${p ? foto(p) : '<span class="mini"></span>'}</span><div><label>Foto (opcional) <input type="file" name="foto" accept="image/*"></label><button type="button" class="texto" id="tirar" ${p?.imagem_em ? '' : 'hidden'}>Tirar foto do cadastro</button></div></div>
     ${p ? `<p class="fraco pequeno" style="margin:0">Saldo atual: ${p.estoque}. Para mudar, use Movimentar.</p><label>Data fim: não vender a partir de (vazio = sem data fim) <input type="date" name="fim" value="${p.data_fim || ''}"></label>` : ''}${acoes('Salvar')}`, async (f) => {
     if (nova instanceof Promise) nova = await nova;
     const c = { codigo: lerInteiro(f.codigo.value, 'Código'), nome: f.nome.value, custo_cent: lerDinheiro(f.custo.value, 'Custo'), venda_cent: lerDinheiro(f.venda.value, 'Venda'), minimo: lerInteiro(f.minimo.value, 'Aviso'),
-      altura: lerMedida(f.altura.value, 'Altura'), largura: lerMedida(f.largura.value, 'Largura'), espessura: lerMedida(f.espessura.value, 'Espessura'), imagem: nova };
+      altura: lerMedida(f.altura.value, 'Altura'), largura: lerMedida(f.largura.value, 'Largura'), espessura: lerMedida(f.espessura.value, 'Profundidade'), imagem: nova };
     if (p) await api('PUT', `/produtos/${p.id}`, { ...c, data_fim: f.fim.value || null });
     else await api('POST', '/produtos', { ...c, estoque: lerInteiro(f.estoque.value, 'Quantidade'), data: hoje() });
     avisar('Produto salvo.'); navegar();
@@ -573,7 +573,7 @@ function lerCSV(t) {
   return linhas.filter((l) => l.some((v) => v.trim()));
 }
 function importar() {
-  janela(`<h2>Importar produtos</h2><p style="margin:0">Arquivo CSV com as colunas, nesta ordem: Código; Nome; Custo; Venda; Quantidade; Mínimo; Altura; Largura; Espessura. As quatro últimas podem faltar. A primeira linha é o título.</p>
+  janela(`<h2>Importar produtos</h2><p style="margin:0">Arquivo CSV com as colunas, nesta ordem: Código; Nome; Custo; Venda; Quantidade; Mínimo; Altura; Largura; Profundidade. As quatro últimas podem faltar. A primeira linha é o título.</p>
     <p class="fraco pequeno" style="margin:0">Só cadastra produtos novos. Códigos que já existem não são alterados.</p>
     <label>Arquivo <input type="file" name="arq" accept=".csv,text/csv" required></label>${acoes('Importar')}`, async (f) => {
     const buf = await f.arq.files[0].arrayBuffer(); let t;
@@ -581,7 +581,7 @@ function importar() {
     const erros = []; let n = 0;
     for (const [i, l] of lerCSV(t).slice(1).entries()) {
       try {
-        await api('POST', '/produtos', { codigo: lerInteiro(l[0], 'Código'), nome: l[1], custo_cent: lerDinheiro(l[2], 'Custo'), venda_cent: lerDinheiro(l[3], 'Venda'), estoque: lerInteiro(l[4] || '0', 'Quantidade'), minimo: lerInteiro(l[5] || '0', 'Mínimo'), altura: lerMedida(l[6], 'Altura'), largura: lerMedida(l[7], 'Largura'), espessura: lerMedida(l[8], 'Espessura'), data: hoje() });
+        await api('POST', '/produtos', { codigo: lerInteiro(l[0], 'Código'), nome: l[1], custo_cent: lerDinheiro(l[2], 'Custo'), venda_cent: lerDinheiro(l[3], 'Venda'), estoque: lerInteiro(l[4] || '0', 'Quantidade'), minimo: lerInteiro(l[5] || '0', 'Mínimo'), altura: lerMedida(l[6], 'Altura'), largura: lerMedida(l[7], 'Largura'), espessura: lerMedida(l[8], 'Profundidade'), data: hoje() });
         n++;
       } catch (e) { if (!token) throw e; erros.push(`Linha ${i + 2}: ${e.message}`); }
     }

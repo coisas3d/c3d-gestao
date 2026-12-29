@@ -7,7 +7,7 @@ const configAtual = () => E.config || PADRAO;
 let orc = orcNovo();
 let orcamentos = [];
 function orcNovo() {
-  return { descricao: '', cliente: '', vendedor: '', qtd: '1', horas: '', minutos: '', rende: '1', manual: '', lucro: '', canal: 0, combinado: '',
+  return { descricao: '', cliente: '', makerworld: '', altura: '', largura: '', espessura: '', entrega: '', vendedor: '', qtd: '1', horas: '', minutos: '', rende: '1', manual: '', lucro: '', canal: 0, combinado: '',
     materiais: [{ nome: '', g: '' }], insumos: [] };
 }
 // "12,5" ou "12.5" viram 12.5; vazio vira 0; inválido vira NaN
@@ -50,11 +50,15 @@ async function telaOrcar() {
   tela.innerHTML = `<div class="topo"><h1>Orçar uma peça</h1><button id="limpar">Limpar</button><button id="par">Parâmetros</button></div>
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="venda"><form id="f-orc" class="cartao pilha" novalidate>
+    <label>Nome do cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(orc.cliente)}"></label>
     <label>Nome da peça <input name="descricao" maxlength="120" placeholder="Ex.: Vaso geométrico" value="${esc(orc.descricao)}"></label>
-    <div>${cfg.filamentos.length > 1 ? '<h2>Material</h2>' : ''}<div id="materiais"></div><button type="button" id="mais-mat" class="texto" ${cfg.filamentos.length > 1 ? '' : 'hidden'}>+ Outra cor ou filamento</button></div>
-    <fieldset><legend>Tempo de impressão</legend><div class="grade"><label>Horas <input name="horas" inputmode="decimal" placeholder="Ex.: 10 ou 10,2" value="${esc(orc.horas)}"></label><label>Minutos <input name="minutos" inputmode="decimal" value="${esc(orc.minutos)}"></label></div><p class="fraco pequeno" id="tempo" style="margin:.35rem 0 0"></p></fieldset>
+    <label>Código do produto no Maker World (opcional) <input name="makerworld" maxlength="200" placeholder="Ex.: 3056321, ou cole o link" value="${esc(orc.makerworld)}"></label>
+    <fieldset><legend>Tamanho em centímetros (opcional)</legend><div class="grade tres"><label>Altura <input name="altura" inputmode="decimal" value="${esc(orc.altura)}"></label><label>Largura <input name="largura" inputmode="decimal" value="${esc(orc.largura)}"></label><label>Profundidade <input name="espessura" inputmode="decimal" value="${esc(orc.espessura)}"></label></div></fieldset>
+    <div>${cfg.filamentos.length > 1 ? '<h2>Peso total da peça, por filamento (gramas)</h2>' : ''}<div id="materiais"></div><button type="button" id="mais-mat" class="texto" ${cfg.filamentos.length > 1 ? '' : 'hidden'}>+ Outra cor ou filamento</button></div>
+    <fieldset><legend>Tempo total de impressão</legend><div class="grade"><label>Horas <input name="horas" inputmode="decimal" placeholder="Ex.: 10 ou 10,2" value="${esc(orc.horas)}"></label><label>Minutos <input name="minutos" inputmode="decimal" value="${esc(orc.minutos)}"></label></div><p class="fraco pequeno" id="tempo" style="margin:.35rem 0 0"></p></fieldset>
     <div class="grade"><label>Quantidade <input name="qtd" inputmode="numeric" value="${esc(orc.qtd)}"></label>
       <label ${cfg.canais.length > 1 ? '' : 'hidden'}>Onde vai vender <select name="canal">${cfg.canais.map((c, i) => `<option value="${i}" ${i === +orc.canal ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></label></div>
+    <label>Data prevista para entrega (opcional) <input type="date" name="entrega" min="${hoje()}" value="${esc(orc.entrega)}"></label>
     <details ${orc.insumos.length || orc.manual || orc.lucro || orc.rende !== '1' ? 'open' : ''}><summary>Mais opções</summary><div class="pilha">
       <div ${cfg.insumos.length ? '' : 'hidden'}><b class="pequeno">Embalagem e insumos, por peça</b><div id="insumos"></div><button type="button" id="mais-ins" class="texto">+ Adicionar insumo</button></div>
       <div class="grade"><label ${cfg.hora_manual ? '' : 'hidden'}>Trabalho manual por peça (min) <input name="manual" inputmode="decimal" value="${esc(orc.manual)}"></label>
@@ -75,6 +79,8 @@ async function telaOrcar() {
   f.onsubmit = (ev) => ev.preventDefault();
   f.oninput = (ev) => {
     const t = ev.target, l = t.closest('.linha');
+    // link do Maker World colado: fica só o código
+    if (t.name === 'makerworld') { const m = /models\/(\d+)/.exec(t.value); if (m) t.value = m[1]; }
     if (l) orc[l.dataset.lista][+l.dataset.i][t.dataset.c] = t.value; else if (t.name) orc[t.name] = t.value;
     mostrarPreco();
   };
@@ -103,7 +109,7 @@ function linhasOrc() {
   for (const m of orc.materiais) if (!cfg.filamentos.some((x) => x.nome === m.nome)) m.nome = cfg.filamentos[0].nome;
   orc.insumos = orc.insumos.filter((i) => cfg.insumos.some((x) => x.nome === i.nome));
   const sel = (l, v, rot) => `<select data-c="nome" aria-label="${rot}">${l.map((x) => `<option ${x.nome === v ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select>`;
-  if (cfg.filamentos.length === 1) $('#materiais').innerHTML = `<div class="linha uma" data-lista="materiais" data-i="0"><label>Peso da peça (gramas) <input data-c="g" inputmode="decimal" placeholder="Ex.: 150" value="${esc(orc.materiais[0].g)}"></label></div>`;
+  if (cfg.filamentos.length === 1) $('#materiais').innerHTML = `<div class="linha uma" data-lista="materiais" data-i="0"><label>Peso total da peça (gramas) <input data-c="g" inputmode="decimal" placeholder="Ex.: 150" value="${esc(orc.materiais[0].g)}"></label></div>`;
   else $('#materiais').innerHTML = orc.materiais.map((m, i) => `<div class="linha" data-lista="materiais" data-i="${i}">${sel(cfg.filamentos, m.nome, 'Filamento')}<input data-c="g" inputmode="decimal" placeholder="gramas" aria-label="Peso em gramas" value="${esc(m.g)}"><button type="button" aria-label="Remover filamento" ${orc.materiais.length < 2 ? 'disabled' : ''}>×</button></div>`).join('');
   $('#insumos').innerHTML = orc.insumos.map((m, i) => `<div class="linha" data-lista="insumos" data-i="${i}">${sel(cfg.insumos, m.nome, 'Insumo')}<input data-c="q" inputmode="decimal" aria-label="Quantidade do insumo" value="${esc(m.q)}"><button type="button" aria-label="Remover insumo">×</button></div>`).join('');
 }
@@ -127,11 +133,13 @@ function salvarOrcamento() {
   const r = calcular(orc, configAtual()), erro = $('#painel .erro');
   erro.textContent = !r.valido ? 'Informe o peso ou o tempo de impressão, só com números.' : !(r.preco > 0) ? 'Preço combinado inválido.' : !(Number.isInteger(r.qtd) && r.qtd > 0) ? 'Quantidade inválida.' : '';
   if (erro.textContent) return;
+  try { for (const [k, n] of [['altura', 'Altura'], ['largura', 'Largura'], ['espessura', 'Profundidade']]) lerMedida(orc[k], n); } catch (e) { erro.textContent = e.message; return; }
+  if (orc.entrega && orc.entrega < hoje()) { erro.textContent = 'A data prevista para entrega já passou.'; return; }
   const val = new Date(); val.setDate(val.getDate() + configAtual().validade_dias);
   const chave = crypto.randomUUID();
   janela(`<h2>Salvar orçamento</h2><div class="total" style="border:0;padding:0"><span>${r.qtd} × ${reais(r.preco)}</span><strong class="num">${reais(r.preco * r.qtd)}</strong></div>
     ${r.preco < r.minimo ? `<p class="erro">Atenção: este preço dá prejuízo.</p>` : ''}
-    <label>Peça <input name="descricao" maxlength="120" required value="${esc(orc.descricao)}"></label><label>Cliente <input name="cliente" list="clientes" maxlength="120" required autocomplete="off" value="${esc(orc.cliente)}"></label>
+    <label>Nome da peça <input name="descricao" maxlength="120" required value="${esc(orc.descricao)}"></label><label>Nome do cliente <input name="cliente" list="clientes" maxlength="120" required autocomplete="off" value="${esc(orc.cliente)}"></label>
     <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedores, orc.vendedor)}</fieldset><label>Válido até <input type="date" name="validade" min="${hoje()}" value="${iso(val)}" required></label>
     ${acoes('Salvar')}`, async (f) => {
     const vendedor = $('[name=vendedor]:checked', f)?.value;
@@ -149,16 +157,25 @@ const venceu = (o) => o.status === 'aberto' && o.validade < hoje();
 const situacao = (o) => (venceu(o) ? 'Vencido' : { aberto: 'Aberto', aprovado: 'Aprovado', recusado: 'Recusado' }[o.status]);
 function mostrarOrcamentos() {
   const f = $('#filtros'), t = semAcento(f.busca.value.trim());
-  const l = orcamentos.filter((o) => (!f.status.value || o.status === f.status.value) && (!t || semAcento(`${o.id} ${o.cliente} ${o.descricao}`).includes(t)));
-  $('#res').innerHTML = tabela(['Nº', 'Data', 'Cliente', 'Peça', 'Vendedor', 'Situação', '#Total', ''], l.map((o) => `<tr><td>${o.id}</td><td>${dataBR(o.data)}</td><td>${esc(o.cliente)}</td><td>${o.qtd} × ${esc(o.descricao)}</td><td>${esc(o.vendedor)}</td><td class="${venceu(o) ? 'zero' : ''}">${situacao(o)}</td><td class="n">${reais(o.unit_cent * o.qtd)}</td><td class="n"><button data-orc="${o.id}">Abrir</button></td></tr>`), 'Nenhum orçamento aqui.');
+  const l = orcamentos.filter((o) => (!f.status.value || o.status === f.status.value) && (!t || semAcento(`${o.id} ${o.cliente} ${o.descricao} ${o.dados.makerworld || ''}`).includes(t)));
+  $('#res').innerHTML = tabela(['Nº', 'Data', 'Cliente', 'Peça', 'Vendedor', 'Entrega', 'Situação', '#Total', ''], l.map((o) => `<tr><td>${o.id}</td><td>${dataBR(o.data)}</td><td>${esc(o.cliente)}</td><td>${o.qtd} × ${esc(o.descricao)}</td><td>${esc(o.vendedor)}</td><td>${o.dados.entrega ? dataBR(o.dados.entrega) : '--'}</td><td class="${venceu(o) ? 'zero' : ''}">${situacao(o)}</td><td class="n">${reais(o.unit_cent * o.qtd)}</td><td class="n"><button data-orc="${o.id}">Abrir</button></td></tr>`), 'Nenhum orçamento aqui.');
+}
+// medidas do orçamento, que ficam guardadas como foram digitadas
+const medidas = (o) => ({ altura: num(o.dados.altura) || null, largura: num(o.dados.largura) || null, espessura: num(o.dados.espessura) || null });
+const tamanhoExtenso = (m) => [['altura', m.altura], ['largura', m.largura], ['profundidade', m.espessura]].filter((x) => x[1]).map(([n, v]) => `${cm(v)} cm de ${n}`).join(', ');
+function pesoETempo(d) {
+  const rende = num(d.rende) || 1, g = d.materiais.reduce((a, m) => a + num(m.g), 0) / rende, min = Math.round((num(d.horas) * 60 + num(d.minutos)) / rende);
+  return [g ? `${g.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} g` : '--', min ? `${Math.floor(min / 60)} h ${min % 60} min` : '--'];
 }
 function mensagem(o) {
-  return `Olá, ${o.cliente}! Aqui é ${o.vendedor}, da Coisas 3D.\n\nSeu orçamento nº ${o.id}:\n${o.qtd} × ${o.descricao}\n${o.qtd > 1 ? `Valor por peça: ${reais(o.unit_cent)}\n` : ''}Total: ${reais(o.unit_cent * o.qtd)}\n\nVálido até ${dataBR(o.validade)}. Posso confirmar?`;
+  return `Olá, ${o.cliente}! Aqui é ${o.vendedor}, da Coisas 3D.\n\nSeu orçamento nº ${o.id}:\n${o.qtd} × ${o.descricao}\n${tamanho(medidas(o)) ? `Tamanho: ${tamanhoExtenso(medidas(o))}\n` : ''}${o.qtd > 1 ? `Valor por peça: ${reais(o.unit_cent)}\n` : ''}Total: ${reais(o.unit_cent * o.qtd)}\n${o.dados.entrega ? `Entrega prevista: ${dataBR(o.dados.entrega)}\n` : ''}\nVálido até ${dataBR(o.validade)}. Posso confirmar?`;
 }
 function verOrcamento(o) {
-  const msg = mensagem(o);
+  const msg = mensagem(o), d = o.dados, [peso, tempo] = pesoETempo(d), mw = /^\d+/.exec(d.makerworld || '');
   const f = janela(`<h2>Orçamento nº ${o.id}</h2>
-    <dl><dt>Cliente</dt><dd>${esc(o.cliente)}</dd><dt>Peça</dt><dd>${o.qtd} × ${esc(o.descricao)}</dd><dt>Válido até</dt><dd>${dataBR(o.validade)}</dd></dl>
+    <dl><dt>Cliente</dt><dd>${esc(o.cliente)}</dd><dt>Peça</dt><dd>${o.qtd} × ${esc(o.descricao)}</dd>${d.makerworld ? `<dt>Maker World</dt><dd>${mw ? `<a target="_blank" rel="noopener" href="https://makerworld.com/en/models/${mw[0]}">${esc(d.makerworld)}</a>` : esc(d.makerworld)}</dd>` : ''}
+    ${tamanho(medidas(o)) ? `<dt>Tamanho</dt><dd>${tamanho(medidas(o))}</dd>` : ''}<dt>Peso total da peça</dt><dd>${peso}</dd><dt>Tempo total de impressão</dt><dd>${tempo}</dd>
+    ${d.entrega ? `<dt>Entrega prevista</dt><dd>${dataBR(d.entrega)}</dd>` : ''}<dt>Válido até</dt><dd>${dataBR(o.validade)}</dd></dl>
     <div class="total"><span>Total</span><strong class="num">${reais(o.unit_cent * o.qtd)}</strong></div>
     <div class="grade"><a class="botao principal" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar no WhatsApp</a><button type="button" id="copiar">Copiar mensagem</button></div>
     <label>Situação <select name="status">${[['aberto', 'Aberto'], ['aprovado', 'Aprovado'], ['recusado', 'Recusado']].map(([v, n]) => `<option value="${v}" ${v === o.status ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
@@ -167,8 +184,8 @@ function verOrcamento(o) {
     o.status = f.status.value; mostrarOrcamentos(); avisar('Situação atualizada.');
   });
   $('#copiar', f).onclick = async () => { try { await navigator.clipboard.writeText(msg); avisar('Mensagem copiada.'); $('#copiar', f).textContent = 'Copiada'; } catch { $('.erro', f).textContent = 'O navegador não deixou copiar. Use o botão do WhatsApp.'; } };
-  $('#refazer', f).onclick = () => { orc = { ...orcNovo(), ...structuredClone(o.dados) }; $('#dlg').close(); telaOrcar(); scrollTo(0, 0); };
-  $('#produto', f).onclick = () => { $('#dlg').close(); editarProduto(null, { nome: o.descricao, custo_cent: o.custo_cent, venda_cent: o.unit_cent }); };
+  $('#refazer', f).onclick = () => { orc = { ...orcNovo(), ...structuredClone(o.dados), entrega: '' }; $('#dlg').close(); telaOrcar(); scrollTo(0, 0); };
+  $('#produto', f).onclick = () => { $('#dlg').close(); editarProduto(null, { ...medidas(o), codigo: /^\d+$/.test(d.makerworld || '') ? d.makerworld : '', nome: o.descricao, custo_cent: o.custo_cent, venda_cent: o.unit_cent }); };
 }
 
 // ---------- parâmetros ----------
