@@ -191,13 +191,13 @@ const classeSaldo = (p, s = p.estoque) => (s <= 0 ? 'zero' : s <= p.minimo ? 'ba
 // ---------- consulta de estoque (acesso por link) ----------
 function telaConsulta() {
   $('#tela').onclick = null;
-  $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1></div><section class="cartao"><div class="busca-ordem"><label>Buscar <input id="busca" type="search" placeholder="Código ou nome"></label>${campoOrdem()}</div><div id="res"></div></section>`;
+  $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1></div><section class="cartao"><div class="busca-ordem"><label>Buscar <input id="busca" type="search" placeholder="Código ou nome"></label>${campoCatLista()}${campoOrdem()}</div><div id="res"></div></section>`;
   const mostrar = () => {
     const t = semAcento($('#busca').value.trim());
-    $('#res').innerHTML = tabela(['', 'Produto', '#Preço', '#Saldo'], ordenar(E.produtos.filter((p) => aVenda(p) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))))
+    $('#res').innerHTML = tabela(['', 'Produto', '#Preço', '#Saldo'], ordenar(E.produtos.filter((p) => aVenda(p) && naCategoria(p, catAtual) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))))
       .map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${esc(p.nome)}<br><span class="fraco pequeno">Cód. ${p.codigo}${tamanho(p) ? `<br>${tamanho(p)}` : ''}</span></td><td class="n">${p.venda_cent ? reais(p.venda_cent) : '--'}</td><td class="n">${p.estoque ? `<b>${p.estoque}</b>` : '<span class="baixo">Por encomenda</span>'}</td></tr>`), 'Nenhum produto encontrado.');
   };
-  $('#busca').oninput = mostrar; $('[name=ordem]').onchange = (ev) => { mudarOrdem(ev.target.value); mostrar(); }; mostrar();
+  $('#busca').oninput = mostrar; $('[name=ordem]').onchange = (ev) => { mudarOrdem(ev.target.value); mostrar(); }; ligarCategoria(mostrar); mostrar();
 }
 
 // ---------- vender ----------
@@ -209,7 +209,7 @@ function telaVender() {
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="venda">
     <section class="cartao"><h2>Produtos</h2>
-      <div class="busca-ordem"><label>Buscar <input id="busca" type="search" placeholder="Código ou nome"></label>${campoOrdem()}</div>
+      <div class="busca-ordem"><label>Buscar <input id="busca" type="search" placeholder="Código ou nome"></label>${campoCatLista()}${campoOrdem()}</div>
       <ul class="lista" id="lista"></ul></section>
     <form id="f-venda" class="cartao pilha" novalidate>
       <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedor ? [E.vendedor] : E.vendedores, pedido.vendedor)}</fieldset>
@@ -235,6 +235,7 @@ function telaVender() {
   };
   f.onsubmit = (ev) => { ev.preventDefault(); conferirPedido(); };
   $('#busca').oninput = listarParaVenda;
+  ligarCategoria(() => { listarParaVenda(); $('#lista').scrollTop = 0; });
   $('[name=ordem]').onchange = (ev) => { mudarOrdem(ev.target.value); listarParaVenda(); $('#lista').scrollTop = 0; };
   $('#lista').onclick = (ev) => {
     const b = ev.target.closest('button'); if (!b) return;
@@ -275,7 +276,7 @@ function mudarBonus(id, b) { // quantas peças do item saem de graça
 }
 function listarParaVenda() {
   const t = semAcento($('#busca').value.trim());
-  const l = ordenar(E.produtos.filter((p) => aVenda(p, pedido.data || hoje()) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))));
+  const l = ordenar(E.produtos.filter((p) => aVenda(p, pedido.data || hoje()) && naCategoria(p, catAtual) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))));
   $('#lista').innerHTML = l.map((p) => {
     const s = p.estoque - (pedido.itens.get(p.id) || 0);
     return `<li><button type="button" data-id="${p.id}" ${!p.venda_cent ? 'disabled' : ''}>${foto(p)}<b>${esc(p.nome)}</b><b class="num dir">${reais(p.venda_cent)}</b>
@@ -404,7 +405,7 @@ function telaVendas() {
   <section id="prod" class="cartao" style="margin-bottom:1rem"><p class="fraco" style="margin:0">Carregando...</p></section>
   <form id="filtros" class="cartao grade nao-imprimir">${camposPeriodo()}
     <label ${E.vendedor ? 'hidden' : ''}>Vendedor <select name="vendedor">${opcoes(E.vendedores.map((v) => [v, v]), 'Todos')}</select></label>
-    <label>Produto <select name="produto">${produtosOpc()}</select></label>
+    ${campoCategoria()}<label>Produto <select name="produto">${produtosOpc()}</select></label>
     <label>Pagamento <select name="pagamento">${opcoes([...E.pagamentos, 'Bonificação'].map((v) => [v, v]), 'Todos')}</select></label>
     <label>Cliente <input name="cliente" type="search" placeholder="Parte do nome"></label>
     <label ${E.vendedor ? 'hidden' : ''}>Bonificação <select name="bonus"><option value="">Mostrar tudo</option><option value="1">Só bonificações</option><option value="0">Sem bonificações</option></select></label>
@@ -413,8 +414,8 @@ function telaVendas() {
   </form><div id="res"><p class="vazio">Carregando...</p></div>`;
   $('#imprimir').onclick = () => print();
   $('#csv').onclick = () => baixarCSV(`vendas_${periodo.de}_a_${periodo.ate}.csv`, [
-    ['Pedido', 'Data', 'Vendedor', 'Cliente', 'Pagamento', 'Situação', 'Código', 'Produto', 'Quantidade', 'Preço unitário', 'Desconto', 'Total líquido', ...(E.vendedor ? [] : ['Custo', 'Lucro']), 'Bonificação', 'Preço normal', 'Motivo da bonificação', 'Etapa', 'Falta produzir', 'Entrega prevista', 'Observação'],
-    ...linhasFiltradas().map(({ v, i, liq }) => [v.id, dataBR(v.data), v.vendedor, v.cliente, v.pagamento, v.status === 'ok' ? 'Confirmada' : 'Cancelada', i.codigo || 'Sob medida', i.nome, i.qtd,
+    ['Pedido', 'Data', 'Vendedor', 'Cliente', 'Pagamento', 'Situação', 'Código', 'Produto', 'Categoria', 'Quantidade', 'Preço unitário', 'Desconto', 'Total líquido', ...(E.vendedor ? [] : ['Custo', 'Lucro']), 'Bonificação', 'Preço normal', 'Motivo da bonificação', 'Etapa', 'Falta produzir', 'Entrega prevista', 'Observação'],
+    ...linhasFiltradas().map(({ v, i, liq }) => [v.id, dataBR(v.data), v.vendedor, v.cliente, v.pagamento, v.status === 'ok' ? 'Confirmada' : 'Cancelada', i.codigo || 'Sob medida', i.nome, categoriaDaLinha({ i }), i.qtd,
       decimal(i.venda_cent), decimal(i.venda_cent * i.qtd - liq), decimal(liq), ...(E.vendedor ? [] : [decimal(i.custo_cent * i.qtd), decimal(liq - i.custo_cent * i.qtd)]), i.bonificado ? 'Sim' : 'Não', decimal(cheio(i)), i.bonificado ? v.motivo_bonificacao : '', ETAPAS[v.etapa] || 'Pronta entrega', i.a_produzir, v.entrega_prevista ? dataBR(v.entrega_prevista) : '', v.observacao || ''])]);
   $('#tela').onclick = (ev) => { const b = ev.target.closest('[data-venda]'); if (b) verVenda([...vendas, ...producao].find((v) => v.id === +b.dataset.venda)); };
   const caixa = $('#prod');
@@ -434,12 +435,14 @@ function linhasDaVenda(v) {
     return { v, i, liq: bruto - d };
   });
 }
+const porId = (id) => E.produtos.find((p) => p.id === id);
 function linhasFiltradas() {
   const f = $('#filtros'), cli = semAcento(f.cliente.value.trim());
   return vendas.filter((v) => (!f.vendedor.value || v.vendedor === f.vendedor.value) && (!f.pagamento.value || v.pagamento === f.pagamento.value) &&
     (!f.status.value || v.status === f.status.value) && (!cli || semAcento(v.cliente).includes(cli)))
-    .flatMap(linhasDaVenda).filter((l) => (!f.produto.value || l.i.produto_id === +f.produto.value) && (!f.bonus.value || l.i.bonificado === +f.bonus.value));
+    .flatMap(linhasDaVenda).filter((l) => (!f.produto.value || l.i.produto_id === +f.produto.value) && naCategoria(porId(l.i.produto_id), f.categoria?.value) && (!f.bonus.value || l.i.bonificado === +f.bonus.value));
 }
+const categoriaDaLinha = (l) => (l.i.produto_id ? nomeCategoria(porId(l.i.produto_id)) || 'Sem categoria' : 'Peças sob medida');
 function agrupar(linhas, chave, nome) {
   const g = new Map();
   for (const l of linhas) {
@@ -458,11 +461,11 @@ function mostrarVendas() {
   // no acesso por link, a lista é mais curta e vem antes dos gráficos
   const dela = () => `<section class="cartao" style="margin:1rem 0"><h2>Pedidos</h2>${tabela(['Pedido', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${classeLinha(v)}"><td><b>${esc(v.cliente)}</b><br><span class="fraco pequeno">Nº ${v.id} · ${dataBR(v.data)}</span>${v.etapa ? `<br>${etapaHTML(v)}` : ''}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda neste período.')}</section>`;
   const pedidos = `<section class="cartao"><h2>Pedidos</h2>${tabela(['Nº', 'Data', 'Cliente', ...(E.vendedor ? [] : ['Vendedor']), 'Pagamento', 'Entrega', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${classeLinha(v)}"><td>${v.id}</td><td>${dataBR(v.data)}</td><td>${esc(v.cliente)}</td>${E.vendedor ? '' : `<td>${esc(v.vendedor)}</td>`}<td>${esc(v.pagamento)}</td><td>${etapaHTML(v) || (v.status === 'ok' ? 'Pronta entrega' : '')}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda com estes filtros.')}</section>`;
-  $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}. Vendedor: ${esc(texto('vendedor'))}. Produto: ${esc(texto('produto'))}. Pagamento: ${esc(texto('pagamento'))}. Cliente: ${esc(f.cliente.value || 'Todos')}. Bonificação: ${esc(texto('bonus'))}. Situação: ${esc(texto('status'))}.</p>` +
+  $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}. Vendedor: ${esc(texto('vendedor'))}. Categoria: ${f.categoria ? esc(texto('categoria')) : 'Todas'}. Produto: ${esc(texto('produto'))}. Pagamento: ${esc(texto('pagamento'))}. Cliente: ${esc(f.cliente.value || 'Todos')}. Bonificação: ${esc(texto('bonus'))}. Situação: ${esc(texto('status'))}.</p>` +
     (L.length ? kpi([['Total vendido', reais(fat)], ...(E.vendedor ? [] : [['Lucro', reais(fat - custo)], ['Margem de lucro', pct((fat - custo) / fat)]]), ['Pedidos', new Set(L.map((l) => l.v.id)).size], ['Valor médio por pedido', reais(pagos.size ? Math.round(fat / pagos.size) : 0)], ['Itens vendidos', soma(L, (l) => (l.i.bonificado ? 0 : l.i.qtd))],
       ...(B.length ? [['Itens bonificados', soma(B, (l) => l.i.qtd)], ...(E.vendedor ? [] : [['Custo das bonificações', reais(soma(B, (l) => l.i.custo_cent * l.i.qtd))]])] : [])]) +
     (E.vendedor ? dela() : '') + `<section class="cartao">${grafico(L)}</section><div class="duas">
-     ${grupo('Por produto', 'Produto', agrupar(L, (l) => l.i.produto_id || l.i.nome, (l) => l.i.nome))}${E.vendedor ? '' : grupo('Por vendedor', 'Vendedor', agrupar(L, (l) => l.v.vendedor, (l) => l.v.vendedor))}
+     ${grupo('Por produto', 'Produto', agrupar(L, (l) => l.i.produto_id || l.i.nome, (l) => l.i.nome))}${categorias().length ? grupo('Por categoria', 'Categoria', agrupar(L, categoriaDaLinha, categoriaDaLinha)) : ''}${E.vendedor ? '' : grupo('Por vendedor', 'Vendedor', agrupar(L, (l) => l.v.vendedor, (l) => l.v.vendedor))}
      ${grupo('Por forma de pagamento', 'Pagamento', agrupar(L, (l) => l.v.pagamento, (l) => l.v.pagamento))}${grupo('Clientes que mais compraram', 'Cliente', agrupar(L, (l) => semAcento(l.v.cliente), (l) => l.v.cliente).slice(0, 10))}</div>` : '') +
     (B.length && !E.vendedor ? `<section class="cartao" style="margin-bottom:1rem"><h2>Bonificações</h2><p class="fraco pequeno" style="margin:-.4rem 0 .6rem">O custo delas já está descontado do lucro. Pelo preço normal, valeriam ${reais(soma(B, (l) => cheio(l.i) * l.i.qtd))}.</p>
       ${tabela(['Data', 'Pedido', 'Quem recebeu', 'Produto', '#Qtd.', '#Custo', '#Preço normal', 'Motivo', 'Vendedor'], B.map(({ v, i }) => `<tr><td>${dataBR(v.data)}</td><td>${v.id}</td><td>${esc(v.cliente)}</td><td>${esc(i.nome)}</td><td class="n">${i.qtd}</td><td class="n">${reais(i.custo_cent * i.qtd)}</td><td class="n">${reais(cheio(i) * i.qtd)}</td><td>${esc(v.motivo_bonificacao)}</td><td>${esc(v.vendedor)}</td></tr>`), '')}</section>` : '') +
@@ -534,14 +537,14 @@ function verVenda(v) {
 
 // ---------- estoque ----------
 function telaEstoque() {
-  $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1><button id="novo" class="principal nao-imprimir">Cadastrar produto</button><button id="mov" class="nao-imprimir">Entrada ou saída</button><button id="importar" class="nao-imprimir">Importar planilha</button>${botoesRelatorio}</div>
+  $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1><button id="novo" class="principal nao-imprimir">Cadastrar produto</button><button id="mov" class="nao-imprimir">Entrada ou saída</button><button id="cats" class="nao-imprimir">Categorias</button><button id="importar" class="nao-imprimir">Importar planilha</button>${botoesRelatorio}</div>
   <form id="filtros" class="cartao grade nao-imprimir"><label>Buscar <input type="search" name="busca" placeholder="Código ou nome"></label>
-  <label>Mostrar <select name="ver"><option value="ativos">À venda</option><option value="baixo">Estoque baixo ou zerado</option><option value="fim">Com data fim</option><option value="">Todos</option></select></label>${campoOrdem()}</form><div id="res"></div>`;
-  $('#filtros').oninput = (ev) => { if (ev.target.name === 'ordem') mudarOrdem(ev.target.value); mostrarEstoque(); }; $('#filtros').onsubmit = (ev) => ev.preventDefault();
-  $('#novo').onclick = () => editarProduto(); $('#mov').onclick = () => movimentar(); $('#importar').onclick = importar;
+  <label>Mostrar <select name="ver"><option value="ativos">À venda</option><option value="baixo">Estoque baixo ou zerado</option><option value="fim">Com data fim</option><option value="">Todos</option></select></label>${campoCatLista()}${campoOrdem()}</form><div id="res"></div>`;
+  $('#filtros').oninput = (ev) => { if (ev.target.name === 'ordem') mudarOrdem(ev.target.value); if (ev.target.name === 'categoria') catAtual = ev.target.value; mostrarEstoque(); }; $('#filtros').onsubmit = (ev) => ev.preventDefault();
+  $('#novo').onclick = () => editarProduto(); $('#mov').onclick = () => movimentar(); $('#importar').onclick = importar; $('#cats').onclick = gerirCategorias;
   $('#imprimir').onclick = () => print();
-  $('#csv').onclick = () => baixarCSV(`estoque_${hoje()}.csv`, [['Código', 'Nome', 'Custo', 'Venda', 'Quantidade', 'Mínimo', 'Altura (mm)', 'Largura (mm)', 'Profundidade (mm)', 'Data fim', 'Personalizado', 'Para produzir', 'Total em custo', 'Total em venda'],
-    ...estoqueFiltrado().map((p) => [p.codigo, p.nome, decimal(p.custo_cent), decimal(p.venda_cent), p.estoque, p.minimo, medida(p.altura), medida(p.largura), medida(p.espessura), p.data_fim ? dataBR(p.data_fim) : '', p.personalizado ? 'Sim' : 'Não', p.encomendadas, decimal(p.custo_cent * p.estoque), decimal(p.venda_cent * p.estoque)])]);
+  $('#csv').onclick = () => baixarCSV(`estoque_${hoje()}.csv`, [['Código', 'Nome', 'Categoria', 'Custo', 'Venda', 'Quantidade', 'Mínimo', 'Altura (mm)', 'Largura (mm)', 'Profundidade (mm)', 'Data fim', 'Personalizado', 'Para produzir', 'Total em custo', 'Total em venda'],
+    ...estoqueFiltrado().map((p) => [p.codigo, p.nome, nomeCategoria(p), decimal(p.custo_cent), decimal(p.venda_cent), p.estoque, p.minimo, medida(p.altura), medida(p.largura), medida(p.espessura), p.data_fim ? dataBR(p.data_fim) : '', p.personalizado ? 'Sim' : 'Não', p.encomendadas, decimal(p.custo_cent * p.estoque), decimal(p.venda_cent * p.estoque)])]);
   $('#tela').onclick = (ev) => {
     const b = ev.target.closest('[data-ed],[data-mv],[data-ex],[data-fim]'); if (!b) return;
     const p = E.produtos.find((x) => x.id === +(b.dataset.ex || b.dataset.fim));
@@ -552,12 +555,12 @@ function telaEstoque() {
 const baixo = (p) => !p.personalizado && p.estoque <= p.minimo;
 function estoqueFiltrado() {
   const f = $('#filtros'), t = semAcento(f.busca.value.trim()), ver = f.ver.value;
-  return ordenar(E.produtos.filter((p) => (ver === 'fim' ? p.data_fim : !ver || aVenda(p)) && (ver !== 'baixo' || baixo(p)) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))));
+  return ordenar(E.produtos.filter((p) => (ver === 'fim' ? p.data_fim : !ver || aVenda(p)) && naCategoria(p, catAtual) && (ver !== 'baixo' || baixo(p)) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))));
 }
 function mostrarEstoque() {
   const l = estoqueFiltrado(), c = soma(l, (p) => p.custo_cent * p.estoque), v = soma(l, (p) => p.venda_cent * p.estoque);
-  $('#res').innerHTML = `<p class="so-impressao">Posição em ${dataBR(hoje())}</p>` + kpi([['Produtos', l.length], ['Peças em estoque', soma(l, (p) => p.estoque)], ['Valor em custo', reais(c)], ['Valor em venda', reais(v)], ['Baixo ou zerado', l.filter(baixo).length], ['Peças encomendadas', soma(l, (p) => p.encomendadas)]]) +
-    `<section class="cartao">${tabela(['', 'Código', 'Produto', '#Custo', '#Venda', '#Margem', '#Saldo', ''], l.map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${p.codigo}</td><td>${esc(p.nome)}${tamanho(p) ? `<br><span class="fraco pequeno">${tamanho(p)}</span>` : ''}${p.data_fim ? `<br><span class="zero pequeno">${aVenda(p) ? 'Sai de venda em' : 'Fora de venda desde'} ${dataBR(p.data_fim)}</span>` : ''}</td><td class="n">${reais(p.custo_cent)}</td><td class="n">${reais(p.venda_cent)}</td><td class="n">${pct((p.venda_cent - p.custo_cent) / p.venda_cent)}</td><td class="n">${p.personalizado ? 'Por<br>encomenda' : `<b>${p.estoque}</b>`}${p.encomendadas ? `<br><span class="pequeno zero">${p.encomendadas} para produzir</span>` : ''}${baixo(p) ? `<br><span class="pequeno ${classeSaldo(p)}">${p.estoque ? 'Baixo' : 'Zerado'}</span>` : ''}</td><td class="n">${p.personalizado ? '' : `<button data-mv="${p.id}">Movimentar</button> `}<button data-ed="${p.id}">Editar</button> ${p.tem_venda || p.data_fim ? `<button data-fim="${p.id}">Data fim</button>` : ''}${p.tem_venda ? '' : ` <button class="perigo" data-ex="${p.id}">Excluir</button>`}</td></tr>`), 'Nenhum produto aqui.')}</section>`;
+  $('#res').innerHTML = `<p class="so-impressao">Posição em ${dataBR(hoje())}${catAtual ? `. Categoria: ${esc($('#filtros').categoria.selectedOptions[0].textContent)}` : ''}</p>` + kpi([['Produtos', l.length], ['Peças em estoque', soma(l, (p) => p.estoque)], ['Valor em custo', reais(c)], ['Valor em venda', reais(v)], ['Baixo ou zerado', l.filter(baixo).length], ['Peças encomendadas', soma(l, (p) => p.encomendadas)]]) +
+    `<section class="cartao">${tabela(['', 'Código', 'Produto', '#Custo', '#Venda', '#Margem', '#Saldo', ''], l.map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${p.codigo}</td><td>${esc(p.nome)}${nomeCategoria(p) ? `<br><span class="etiqueta">${esc(nomeCategoria(p))}</span>` : ''}${tamanho(p) ? `<br><span class="fraco pequeno">${tamanho(p)}</span>` : ''}${p.data_fim ? `<br><span class="zero pequeno">${aVenda(p) ? 'Sai de venda em' : 'Fora de venda desde'} ${dataBR(p.data_fim)}</span>` : ''}</td><td class="n">${reais(p.custo_cent)}</td><td class="n">${reais(p.venda_cent)}</td><td class="n">${pct((p.venda_cent - p.custo_cent) / p.venda_cent)}</td><td class="n">${p.personalizado ? 'Por<br>encomenda' : `<b>${p.estoque}</b>`}${p.encomendadas ? `<br><span class="pequeno zero">${p.encomendadas} para produzir</span>` : ''}${baixo(p) ? `<br><span class="pequeno ${classeSaldo(p)}">${p.estoque ? 'Baixo' : 'Zerado'}</span>` : ''}</td><td class="n">${p.personalizado ? '' : `<button data-mv="${p.id}">Movimentar</button> `}<button data-ed="${p.id}">Editar</button> ${p.tem_venda || p.data_fim ? `<button data-fim="${p.id}">Data fim</button>` : ''}${p.tem_venda ? '' : ` <button class="perigo" data-ex="${p.id}">Excluir</button>`}</td></tr>`), 'Nenhum produto aqui.')}</section>`;
 }
 // ordem da lista de produtos: a mesma em Vender e Estoque, lembrada em cada aparelho
 const ORDENS = { az: 'Nome: A a Z', za: 'Nome: Z a A', cres: 'Código: crescente', decr: 'Código: decrescente' };
@@ -615,6 +618,8 @@ function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
     <label>Nome <input name="nome" maxlength="120" required value="${esc(base.nome)}"></label>
     <div class="grade"><label>Custo de produção (R$) <input name="custo" inputmode="decimal" required value="${base.nome ? decimal(base.custo_cent) : ''}"></label>
     <label>Valor de venda (R$) <input name="venda" inputmode="decimal" required value="${base.nome ? decimal(base.venda_cent) : ''}"></label></div>
+    <label>Categoria <select name="categoria"><option value="">Sem categoria</option>${categorias().map((c) => `<option value="${c.id}" ${(p ? p.categoria_id === c.id : String(c.id) === catAtual) ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></label>
+    ${categorias().length ? '' : '<p class="fraco pequeno" style="margin:0">Para criar categorias, use o botão Categorias na tela Estoque.</p>'}
     <label>Como é vendido <select name="personalizado"><option value="">Normal: usa o estoque; se faltar, entra na produção</option><option value="1" ${p?.personalizado ? 'selected' : ''}>Personalizado: sempre feito por encomenda</option></select></label>
     <div class="grade" id="c-saldo" ${p?.personalizado ? 'hidden' : ''}>${p ? '' : '<label>Quantidade em estoque <input name="estoque" inputmode="numeric" value="0"></label>'}
     <label>Avisar quando chegar a <input name="minimo" inputmode="numeric" value="${p ? p.minimo : 0}"></label></div>
@@ -623,7 +628,7 @@ function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
     ${p ? `${p.personalizado ? '' : `<p class="fraco pequeno" style="margin:0">Saldo atual: ${p.estoque}. Para mudar, use Movimentar.</p>`}<label>Data fim: não vender a partir de (vazio = sem data fim) <input type="date" name="fim" value="${p.data_fim || ''}"></label>` : ''}${acoes('Salvar')}`, async (f) => {
     if (nova instanceof Promise) nova = await nova;
     const c = { codigo: lerInteiro(f.codigo.value, 'Código'), nome: f.nome.value, custo_cent: lerDinheiro(f.custo.value, 'Custo'), venda_cent: lerDinheiro(f.venda.value, 'Venda'), minimo: lerInteiro(f.minimo.value, 'Aviso'),
-      altura: lerMedida(f.altura.value, 'Altura'), largura: lerMedida(f.largura.value, 'Largura'), espessura: lerMedida(f.espessura.value, 'Profundidade'), personalizado: !!f.personalizado.value, imagem: nova };
+      altura: lerMedida(f.altura.value, 'Altura'), largura: lerMedida(f.largura.value, 'Largura'), espessura: lerMedida(f.espessura.value, 'Profundidade'), personalizado: !!f.personalizado.value, categoria_id: f.categoria.value ? +f.categoria.value : null, imagem: nova };
     if (p) await api('PUT', `/produtos/${p.id}`, { ...c, data_fim: f.fim.value || null });
     else await api('POST', '/produtos', { ...c, estoque: lerInteiro(f.estoque.value, 'Quantidade'), data: hoje() });
     avisar('Produto salvo.'); navegar();
@@ -692,7 +697,7 @@ let movs = [];
 const TIPOS = { entrada: 'Entrada', saida: 'Saída', ajuste: 'Contagem', venda: 'Venda', bonificacao: 'Bonificação', producao: 'Produção', cancelamento: 'Venda cancelada' };
 function telaMovimentos() {
   $('#tela').innerHTML = `<div class="topo"><h1>Entradas e saídas</h1>${botoesRelatorio}</div>
-  <form id="filtros" class="cartao grade nao-imprimir">${camposPeriodo()}<label>Produto <select name="produto">${produtosOpc()}</select></label>
+  <form id="filtros" class="cartao grade nao-imprimir">${camposPeriodo()}${campoCategoria()}<label>Produto <select name="produto">${produtosOpc()}</select></label>
   <label>Tipo <select name="tipo">${opcoes(Object.entries(TIPOS), 'Todos')}</select></label></form><div id="res"><p class="vazio">Carregando...</p></div>`;
   $('#tela').onclick = null;
   $('#imprimir').onclick = () => print();
@@ -700,7 +705,7 @@ function telaMovimentos() {
     ...movsFiltrados().map((m) => [dataBR(m.data), m.codigo, m.nome, TIPOS[m.tipo], m.qtd, m.saldo, m.venda_id || '', m.motivo])]);
   ligarFiltros($('#filtros'), async () => { movs = (await api('GET', `/movimentos?de=${periodo.de}&ate=${periodo.ate}`)).movimentos; }, mostrarMovs);
 }
-const movsFiltrados = () => { const f = $('#filtros'); return movs.filter((m) => (!f.produto.value || m.produto_id === +f.produto.value) && (!f.tipo.value || m.tipo === f.tipo.value)); };
+const movsFiltrados = () => { const f = $('#filtros'); return movs.filter((m) => (!f.produto.value || m.produto_id === +f.produto.value) && naCategoria(porId(m.produto_id), f.categoria?.value) && (!f.tipo.value || m.tipo === f.tipo.value)); };
 function mostrarMovs() {
   const l = movsFiltrados(), ent = soma(l, (m) => Math.max(m.qtd, 0)), sai = -soma(l, (m) => Math.min(m.qtd, 0));
   $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}</p>` + kpi([['Peças que entraram', ent], ['Peças que saíram', sai], ['Entradas menos saídas', ent - sai], ['Movimentos', l.length]]) +
@@ -711,7 +716,7 @@ function mostrarMovs() {
 function iniciar() {
   if (typeof mostrarConvite === 'function') mostrarConvite();
   // página antiga guardada no aparelho, sem os arquivos novos: busca a página atual
-  if (typeof telaOrcamentos === 'undefined' || typeof mostrarTeste === 'undefined') { location.replace(`${location.pathname}?v=${Date.now()}${location.hash}`); return; }
+  if (typeof telaOrcamentos === 'undefined' || typeof mostrarTeste === 'undefined' || typeof gerirCategorias === 'undefined') { location.replace(`${location.pathname}?v=${Date.now()}${location.hash}`); return; }
   if (!token) { sair(); return; }
   abrir().catch((e) => { if (token) { $('#app').hidden = false; $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p><button onclick="location.reload()">Tentar de novo</button>`; } });
 }

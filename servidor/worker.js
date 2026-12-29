@@ -87,6 +87,7 @@ const TABELAS = [
   `CREATE INDEX IF NOT EXISTS i_sol_fotos ON solicitacao_fotos (item_id)`,
   // existe uma linha aqui só enquanto o modo de teste está ligado; guarda o último registro de verdade de cada tabela
   `CREATE TABLE IF NOT EXISTS modo_teste (id INTEGER PRIMARY KEY CHECK (id = 1), desde TEXT NOT NULL, mov INTEGER NOT NULL, venda INTEGER NOT NULL, sol INTEGER NOT NULL, orc INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS categorias (id INTEGER PRIMARY KEY AUTOINCREMENT, nome TEXT NOT NULL COLLATE NOCASE UNIQUE)`,
   `CREATE TABLE IF NOT EXISTS acessos (vendedor TEXT PRIMARY KEY, codigo_hash TEXT NOT NULL UNIQUE, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS erros_senha (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_vendas_data ON vendas (data)`,
@@ -96,13 +97,13 @@ const TABELAS = [
 
 // Colunas criadas depois da primeira versão. Só acrescenta: nunca apaga dados.
 const COLUNAS_NOVAS = {
-  produtos: { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT', personalizado: 'INTEGER NOT NULL DEFAULT 0' },
+  produtos: { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT', personalizado: 'INTEGER NOT NULL DEFAULT 0', categoria_id: 'INTEGER' },
   // etapa: vazia = pronta entrega; fila, produzindo, pronto ou entregue = encomenda
   vendas: { motivo_bonificacao: 'TEXT', observacao: 'TEXT', aviso: 'TEXT', etapa: 'TEXT', entrega_prevista: 'TEXT', solicitacao_id: 'INTEGER' },
   // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
   venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 6; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 7; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
@@ -244,6 +245,30 @@ function foto(v, max) {
   if (typeof v !== 'string' || v.length > max || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(v)) throw new Erro(400, 'Imagem inválida ou grande demais.');
   return v;
 }
+// ---------- categorias ----------
+const listarCategorias = (env) => env.DB.prepare('SELECT id, nome FROM categorias ORDER BY nome COLLATE NOCASE');
+// c.categoria_id: ausente = não mexe, null = sem categoria
+const comandosCategoria = (env, codigo, c) => (c.categoria_id === undefined ? []
+  : [env.DB.prepare('UPDATE produtos SET categoria_id = (SELECT id FROM categorias WHERE id = ?) WHERE codigo = ?').bind(c.categoria_id === null ? null : inteiro(c.categoria_id, 'Categoria', 1), codigo)]);
+async function salvarCategoria(env, id, c) {
+  const nome = texto(c.nome, 'nome da categoria', 60);
+  if (id && !await env.DB.prepare('SELECT 1 AS x FROM categorias WHERE id = ?').bind(id).first()) throw new Erro(404, 'Categoria não encontrada.');
+  const cmds = [id ? env.DB.prepare('UPDATE categorias SET nome = ? WHERE id = ?').bind(nome, id) : env.DB.prepare('INSERT INTO categorias (nome) VALUES (?)').bind(nome)];
+  if (Array.isArray(c.produtos)) { // a lista completa dos produtos desta categoria
+    const j = JSON.stringify(c.produtos.map((x) => inteiro(x, 'Produto', 1))), cat = '(SELECT id FROM categorias WHERE nome = ?)';
+    cmds.push(env.DB.prepare(`UPDATE produtos SET categoria_id = NULL WHERE categoria_id = ${cat} AND id NOT IN (SELECT value FROM json_each(?))`).bind(nome, j),
+      env.DB.prepare(`UPDATE produtos SET categoria_id = ${cat} WHERE id IN (SELECT value FROM json_each(?))`).bind(nome, j));
+  }
+  try { await env.DB.batch(cmds); } catch (e) {
+    if (falhou(e, 'UNIQUE')) throw new Erro(409, `Já existe a categoria "${nome}".`);
+    throw e;
+  }
+  return { ok: true };
+}
+async function excluirCategoria(env, id) { // os produtos ficam, só perdem a categoria
+  await env.DB.batch([env.DB.prepare('UPDATE produtos SET categoria_id = NULL WHERE categoria_id = ?').bind(id), env.DB.prepare('DELETE FROM categorias WHERE id = ?').bind(id)]);
+  return { ok: true };
+}
 // c.imagem: ausente = não mexe, null = tira a foto, { imagem, mini } = troca a foto
 function comandosImagem(env, codigo, c) {
   if (c.imagem === undefined) return [];
@@ -260,27 +285,29 @@ const falhou = (e, trecho) => String(e && e.message).includes(trecho);
 
 // ---------- produtos ----------
 async function inicio(env) {
-  const [p, c, g, s] = await env.DB.batch([
+  const [p, c, g, s, k] = await env.DB.batch([
     env.DB.prepare(`SELECT p.*, EXISTS (SELECT 1 FROM venda_itens i WHERE i.produto_id = p.id) AS tem_venda,
       (SELECT COALESCE(SUM(i.a_produzir), 0) FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE i.produto_id = p.id AND v.status = 'ok') AS encomendadas
       FROM produtos p ORDER BY nome COLLATE NOCASE`),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas GROUP BY cliente ORDER BY u DESC LIMIT 300'),
     env.DB.prepare('SELECT dados FROM config WHERE id = 1'),
     contarAvisos(env, null),
+    listarCategorias(env),
   ]);
-  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null, avisos: s.results[0].n, teste: env.corte.ligado };
+  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null, avisos: s.results[0].n, teste: env.corte.ligado, categorias: k.results };
 }
 // gestão: solicitações para analisar; vendedor: orçamentos dele que ficaram prontos
 const contarAvisos = (env, vendedor) => (vendedor
   ? env.DB.prepare("SELECT COUNT(*) AS n FROM solicitacoes WHERE status = 'respondida' AND vendedor = ? AND id > ?").bind(vendedor, env.corte.sol)
   : env.DB.prepare("SELECT COUNT(*) AS n FROM solicitacoes WHERE status = 'nova' AND id > ?").bind(env.corte.sol));
 async function inicioVendedor(env, vendedor) { // sem custos, parâmetros nem clientes dos outros
-  const [p, c, s] = await env.DB.batch([
-    env.DB.prepare('SELECT id, codigo, nome, venda_cent, estoque, minimo, ativo, altura, largura, espessura, data_fim, imagem_em, personalizado FROM produtos ORDER BY nome COLLATE NOCASE'),
+  const [p, c, s, k] = await env.DB.batch([
+    env.DB.prepare('SELECT id, codigo, nome, venda_cent, estoque, minimo, ativo, altura, largura, espessura, data_fim, imagem_em, personalizado, categoria_id FROM produtos ORDER BY nome COLLATE NOCASE'),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas WHERE vendedor = ? GROUP BY cliente ORDER BY u DESC LIMIT 300').bind(vendedor),
     contarAvisos(env, vendedor),
+    listarCategorias(env),
   ]);
-  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: [vendedor], pagamentos: PAGAMENTOS, vendedor, avisos: s.results[0].n, teste: env.corte.ligado };
+  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: [vendedor], pagamentos: PAGAMENTOS, vendedor, avisos: s.results[0].n, teste: env.corte.ligado, categorias: k.results };
 }
 async function criarProduto(env, c) {
   const d = dadosProduto(c);
@@ -291,7 +318,7 @@ async function criarProduto(env, c) {
     cmds.push(env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, data, criado_em)
       SELECT id, 'entrada', ?, estoque, 'Estoque inicial', ?, ? FROM produtos WHERE codigo = ?`).bind(qtd, data, agora(), d[0]));
   }
-  cmds.push(...comandosImagem(env, d[0], c));
+  cmds.push(...comandosCategoria(env, d[0], c), ...comandosImagem(env, d[0], c));
   try { await env.DB.batch(cmds); } catch (e) {
     if (falhou(e, 'UNIQUE')) throw new Erro(409, `Já existe um produto com o código ${d[0]}.`);
     throw e;
@@ -306,7 +333,7 @@ async function editarProduto(env, id, c) {
   if (c.personalizado && atual.estoque) throw new Erro(409, `Este produto tem ${atual.estoque} em estoque. Zere o saldo em Movimentar antes de marcar como personalizado.`);
   try {
     await env.DB.batch([env.DB.prepare('UPDATE produtos SET codigo=?, nome=?, custo_cent=?, venda_cent=?, minimo=?, altura=?, largura=?, espessura=?, personalizado=?, data_fim=? WHERE id=?').bind(...d, fim, id),
-      ...comandosImagem(env, d[0], c)]);
+      ...comandosCategoria(env, d[0], c), ...comandosImagem(env, d[0], c)]);
   } catch (e) {
     if (falhou(e, 'UNIQUE')) throw new Erro(409, `Já existe um produto com o código ${d[0]}.`);
     throw e;
@@ -751,7 +778,7 @@ function conferirModo(req, rota, corte) {
   }
   if (!corte.ligado) return;
   const m = /^\w+ \/(vendas|solicitacoes|orcamentos)\/(\d+)/.exec(rota);
-  if (/^\w+ \/(produtos|config)/.test(rota)) throw new Erro(409, 'Encerre o modo de teste para mexer no cadastro de produtos ou nos parâmetros.');
+  if (/^\w+ \/(produtos|config|categorias)/.test(rota)) throw new Erro(409, 'Encerre o modo de teste para mexer no cadastro de produtos, nas categorias ou nos parâmetros.');
   if (m && +m[2] <= corte[{ vendas: 'venda', solicitacoes: 'sol', orcamentos: 'orc' }[m[1]]]) throw new Erro(409, 'Este registro é de verdade. Encerre o modo de teste para mexer nele.');
 }
 
@@ -803,6 +830,9 @@ async function rotear(req, ambiente) {
   if (rota === 'POST /acessos') return criarAcesso(env, corpo);
   if (rota === 'POST /acessos/cancelar') return cancelarAcesso(env, corpo);
   if (rota === 'GET /inicio') return inicio(env);
+  if (rota === 'POST /categorias') return salvarCategoria(env, null, corpo);
+  if ((m = /^PUT \/categorias\/(\d+)$/.exec(rota))) return salvarCategoria(env, +m[1], corpo);
+  if ((m = /^POST \/categorias\/(\d+)\/excluir$/.exec(rota))) return excluirCategoria(env, +m[1]);
   if (rota === 'POST /produtos') return criarProduto(env, corpo);
   if ((m = /^PUT \/produtos\/(\d+)$/.exec(rota))) return editarProduto(env, +m[1], corpo);
   if ((m = /^PUT \/produtos\/(\d+)\/data-fim$/.exec(rota))) return mudarDataFim(env, +m[1], corpo);

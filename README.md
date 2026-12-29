@@ -30,6 +30,7 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 - **Peças sob medida (em Orçar):** o vendedor solicita com fotos e medidas, a gestão responde com custo, preço e imagem, e o vendedor transforma em pedido de produção.
 - **Vendas:** relatórios com filtros, e cancelamento de pedido (os itens voltam para o estoque).
 - **Estoque:** cadastro, entradas, saídas, contagem e importação de CSV.
+- **Categorias:** criadas no botão Categorias do Estoque, onde também se marca os produtos de cada uma. Filtram Vender, Vendas, Estoque e Movimentos.
 - **Excluir ou data fim:** produto sem venda pode ser excluído. Com venda, só recebe data fim, que pode ser retirada depois.
 - **Movimentos:** histórico de tudo que entrou e saiu.
 
