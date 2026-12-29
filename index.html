@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#111111">
 <title>Coisas 3D - Gestão</title>
@@ -12,27 +12,27 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="C3D Gestão">
-<link rel="stylesheet" href="estilo.css?v=13">
+<link rel="preload" href="fonte/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="estilo.css?v=14">
 </head>
 <body>
 <main id="login" hidden>
-  <form id="f-login" class="cartao">
-    <img src="img/icone-512.png" alt="Coisas 3D Personalizados" width="150" height="150">
-    <h1>Estoque e vendas</h1>
+  <div class="marca"><div id="cubo"></div><p>Sua ideia. <br>Nossa impressão.</p></div>
+  <form id="f-login">
+    <img src="img/icone-192.png" alt="Coisas 3D Personalizados" width="72" height="72">
+    <div><h1>Estoque e vendas</h1><p class="fraco">Digite a senha da gestão para abrir o sistema.</p></div>
     <label>Senha <input type="password" name="senha" autocomplete="current-password" required></label>
     <p class="erro" role="alert"></p>
     <button class="principal">Entrar</button>
     <button type="button" id="instalar-login">Instalar como aplicativo</button>
-    <p class="fraco pequeno" style="margin:0">Entra por link? Abra de novo o link que você recebeu.</p>
+    <p class="fraco pequeno">Recebeu um link pessoal? Abra o link de novo, sem senha.</p>
   </form>
 </main>
 <div id="app" hidden>
   <header>
-    <img src="img/icone-192.png" alt="Coisas 3D" width="40" height="40">
-    <nav aria-label="Telas">
-      <a href="#vender">Vender</a><a href="#orcar">Orçar</a><a href="#vendas">Vendas</a><a href="#estoque">Estoque</a><a href="#movimentos">Movimentos</a>
-    </nav>
-    <button id="conta" class="texto">Conta</button>
+    <div class="logo"><img src="img/icone-192.png" alt="" width="44" height="44"><b>Coisas <span>3D</span></b></div>
+    <nav aria-label="Telas"></nav>
+    <button id="conta"></button>
   </header>
   <div id="faixa-teste" class="nao-imprimir" role="status" hidden></div>
   <section id="convite" class="nao-imprimir" hidden><img src="img/icone-192.png" alt="" width="56" height="56"><div><b>Coloque a Coisas 3D na tela do celular</b><br><span class="pequeno">Abra tocando no ícone, sem procurar o link.</span></div>
@@ -41,13 +41,13 @@
 </div>
 <dialog id="dlg"></dialog>
 <div id="aviso" role="status"></div>
-<script src="config.js?v=13"></script>
-<script src="app.js?v=13"></script>
-<script src="categorias.js?v=13"></script>
-<script src="detalhes.js?v=13"></script>
-<script src="calculadora.js?v=13"></script>
-<script src="solicitacoes.js?v=13"></script>
-<script src="instalar.js?v=13"></script>
+<script src="config.js?v=14"></script>
+<script src="app.js?v=14"></script>
+<script src="categorias.js?v=14"></script>
+<script src="detalhes.js?v=14"></script>
+<script src="calculadora.js?v=14"></script>
+<script src="solicitacoes.js?v=14"></script>
+<script src="instalar.js?v=14"></script>
 <script>iniciar();</script>
 </body>
 </html>

@@ -25,6 +25,31 @@ if (codigoLink && (!guarda.ler() || guarda.ler().startsWith('v_'))) guarda.por(t
 // Nos outros aparelhos o código guardado vale também para o aplicativo.
 const ehIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (/mac/i.test(navigator.platform) && navigator.maxTouchPoints > 1);
 if (porLink) { document.documentElement.classList.add('simples'); if (ehIOS) $('link[rel=manifest]').remove(); }
+// ---------- menu ----------
+const traco = (d) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const MENU = {
+  vender: ['Vender', '<path d="M5 8h14l1 12.5H4z"/><path d="M8.5 10.5V7a3.5 3.5 0 0 1 7 0v3.5"/>'],
+  orcar: ['Orçar', '<rect x="5" y="3" width="14" height="18" rx="1.5"/><path d="M8.5 7h7M8.5 12h.01M12 12h.01M15.5 12h.01M8.5 16.5h.01M12 16.5h3.5"/>'],
+  vendas: ['Vendas', '<path d="M4 20.5h16M7 17v-5M12 17V5M17 17V9"/>'],
+  estoque: ['Estoque', '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>'],
+  consulta: ['Estoque', '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>'],
+  movimentos: ['Movimentos', '<path d="M7.5 20V5M3.5 9l4-4 4 4M16.5 4v15M12.5 15l4 4 4-4"/>'],
+};
+const montarMenu = (l) => { $('nav').innerHTML = l.map((k) => `<a href="#${k}">${traco(MENU[k][1])}<span>${MENU[k][0]}</span></a>`).join(''); };
+montarMenu(['vender', 'orcar', 'vendas', 'estoque', 'movimentos']);
+$('#conta').innerHTML = `${traco('<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1-4 4-5.5 7.5-5.5s6.500 1.500 7.500 5.500"/>')}<span>Conta</span>`;
+/* Entrada: o cubo C3 da marca, impresso camada por camada. Cada camada é um traço branco (C) e um laranja (3). */
+(() => {
+  const H = 24, X = 34, M = 170, R = 306, D = 78; let s = '';
+  const y = (k, x) => 372 - k * 9.6 + D * (1 - Math.abs(x - M) / (M - X));
+  const trecho = (k, a, b, cor) => { const n = Math.hypot(b - a, y(k, b) - y(k, a)); return `<path d="M${a} ${y(k, a).toFixed(1)}L${b} ${y(k, b).toFixed(1)}" stroke="${cor}" style="--n:${n.toFixed(0)};--t:${k * 38}ms"/>`; };
+  for (let k = 0; k < H; k++) {
+    const cheia = k < 6 || k > 17, meio = k > 9 && k < 14;
+    s += trecho(k, X, cheia ? M - 5 : X + 56, '#fff') + trecho(k, cheia ? M + 5 : meio ? M + 45 : R - 56, R, '#ff6600');
+  }
+  for (let j = 0; j < 4; j++) s += `<path d="M${X + 8 + j * 15} ${138 - j * .4}L${M} ${60 + j * 8.6}L${R - 8 - j * 15} ${138 - j * .4}" stroke="#fff" style="--n:330;--t:${(H + j) * 38}ms"/>`;
+  $('#cubo').innerHTML = `<svg viewBox="0 0 340 470" fill="none" stroke-width="5.600" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${s}</svg>`;
+})();
 let E = { produtos: [], clientes: [], vendedores: [], pagamentos: [] };
 let pedido = pedidoNovo();
 function pedidoNovo() { return { vendedor: '', cliente: '', data: hoje(), pagamento: '', desconto: '', motivo: '', observacao: '', itens: new Map(), bonus: new Map(), chave: '' }; }
@@ -139,7 +164,7 @@ if (porLink) {
   // a navegação não mexe no endereço, que guarda o código do link
   for (const k of ['estoque', 'movimentos']) delete TELAS[k];
   TELAS.consulta = telaConsulta;
-  $('nav').innerHTML = '<a href="#vender">Vender</a><a href="#orcar">Orçar</a><a href="#vendas">Vendas</a><a href="#consulta">Estoque</a>';
+  montarMenu(['vender', 'orcar', 'vendas', 'consulta']);
   $('#conta').hidden = true;
   $('nav').onclick = (ev) => { const l = ev.target.closest('a'); if (l) { ev.preventDefault(); telaLink = l.hash.slice(1); navegar(); } };
 }
@@ -183,7 +208,7 @@ const classeSaldo = (p, s = p.estoque) => (s <= 0 ? 'zero' : s <= p.minimo ? 'ba
 // ---------- consulta de estoque (acesso por link) ----------
 function telaConsulta() {
   $('#tela').onclick = null;
-  $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1></div><section class="cartao"><div class="busca-ordem"><label>Buscar <input id="busca" type="search" placeholder="Código ou nome"></label>${campoCatLista()}${campoOrdem()}</div><div id="res"></div></section>`;
+  $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1></div><section class="cartao consulta"><div class="busca-ordem"><label>Buscar <input id="busca" type="search" placeholder="Código ou nome"></label>${campoCatLista()}${campoOrdem()}</div><div id="res"></div></section>`;
   const mostrar = () => {
     const t = semAcento($('#busca').value.trim());
     $('#res').innerHTML = tabela(['', 'Produto', '#Preço', '#Saldo'], ordenar(E.produtos.filter((p) => aVenda(p) && naCategoria(p, catAtual) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))))
@@ -545,6 +570,12 @@ function telaEstoque() {
   };
   mostrarEstoque();
 }
+// fotos extras e vídeos têm um limite no banco gratuito
+function medidorEspaco() {
+  if (!E.espaco) return '';
+  const { usado, limite } = E.espaco, x = usado / limite, mb = (n) => (n / 1048576).toLocaleString('pt-BR', { maximumFractionDigits: n < 10485760 ? 1 : 0 });
+  return `<div class="espaco nao-imprimir ${x >= 0.95 ? 'cheio' : x >= 0.8 ? 'quase' : ''}"><span><b>Fotos e vídeos:</b> ${mb(usado)} de ${mb(limite)} MB</span><i role="img" aria-label="${pct(x)} do espaço usado"><b style="width:${Math.min(100, 100 * x)}%"></b></i><span class="fraco">${x >= 0.95 ? 'Espaço no fim: apague vídeos que não usa mais.' : `Restam ${mb(Math.max(0, limite - usado))} MB`}</span></div>`;
+}
 const baixo = (p) => !p.personalizado && p.estoque <= p.minimo;
 function estoqueFiltrado() {
   const f = $('#filtros'), t = semAcento(f.busca.value.trim()), ver = f.ver.value;
@@ -552,8 +583,8 @@ function estoqueFiltrado() {
 }
 function mostrarEstoque() {
   const l = estoqueFiltrado(), c = soma(l, (p) => p.custo_cent * p.estoque), v = soma(l, (p) => p.venda_cent * p.estoque);
-  $('#res').innerHTML = `<p class="so-impressao">Posição em ${dataBR(hoje())}${catAtual ? `. Categoria: ${esc($('#filtros').categoria.selectedOptions[0].textContent)}` : ''}</p>` + kpi([['Produtos', l.length], ['Peças em estoque', soma(l, (p) => p.estoque)], ['Valor em custo', reais(c)], ['Valor em venda', reais(v)], ['Baixo ou zerado', l.filter(baixo).length], ['Peças encomendadas', soma(l, (p) => p.encomendadas)]]) +
-    `<section class="cartao">${tabela(['', 'Código', 'Produto', '#Custo', '#Venda', '#Margem', '#Saldo', ''], l.map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${p.codigo}</td><td>${esc(p.nome)}${nomeCategoria(p) ? `<br><span class="etiqueta">${esc(nomeCategoria(p))}</span>` : ''}${tamanho(p) ? `<br><span class="fraco pequeno">${tamanho(p)}</span>` : ''}${p.data_fim ? `<br><span class="zero pequeno">${aVenda(p) ? 'Sai de venda em' : 'Fora de venda desde'} ${dataBR(p.data_fim)}</span>` : ''}<br>${botaoDetalhes(p)}</td><td class="n">${reais(p.custo_cent)}</td><td class="n">${reais(p.venda_cent)}</td><td class="n">${pct((p.venda_cent - p.custo_cent) / p.venda_cent)}</td><td class="n">${p.personalizado ? 'Por<br>encomenda' : `<b>${p.estoque}</b>`}${p.encomendadas ? `<br><span class="pequeno zero">${p.encomendadas} para produzir</span>` : ''}${baixo(p) ? `<br><span class="pequeno ${classeSaldo(p)}">${p.estoque ? 'Baixo' : 'Zerado'}</span>` : ''}</td><td class="n">${p.personalizado ? '' : `<button data-mv="${p.id}">Movimentar</button> `}<button data-ed="${p.id}">Editar</button> ${p.tem_venda || p.data_fim ? `<button data-fim="${p.id}">Data fim</button>` : ''}${p.tem_venda ? '' : ` <button class="perigo" data-ex="${p.id}">Excluir</button>`}</td></tr>`), 'Nenhum produto aqui.')}</section>`;
+  $('#res').innerHTML = `<p class="so-impressao">Posição em ${dataBR(hoje())}${catAtual ? `. Categoria: ${esc($('#filtros').categoria.selectedOptions[0].textContent)}` : ''}</p>` + kpi([['Produtos', l.length], ['Peças em estoque', soma(l, (p) => p.estoque)], ['Valor em custo', reais(c)], ['Valor em venda', reais(v)], ['Baixo ou zerado', l.filter(baixo).length], ['Peças encomendadas', soma(l, (p) => p.encomendadas)]]) + medidorEspaco() +
+    `<section class="cartao fichas">${tabela(['', 'Código', 'Produto', '#Custo', '#Venda', '#Margem', '#Saldo', ''], l.map((p) => `<tr><td class="cf">${fotoAbre(p)}</td><td>${p.codigo}</td><td>${esc(p.nome)}${nomeCategoria(p) ? `<br><span class="etiqueta">${esc(nomeCategoria(p))}</span>` : ''}${tamanho(p) ? `<br><span class="fraco pequeno">${tamanho(p)}</span>` : ''}${p.data_fim ? `<br><span class="zero pequeno">${aVenda(p) ? 'Sai de venda em' : 'Fora de venda desde'} ${dataBR(p.data_fim)}</span>` : ''}<br>${botaoDetalhes(p)}</td><td class="n">${reais(p.custo_cent)}</td><td class="n">${reais(p.venda_cent)}</td><td class="n">${pct((p.venda_cent - p.custo_cent) / p.venda_cent)}</td><td class="n">${p.personalizado ? 'Por<br>encomenda' : `<b>${p.estoque}</b>`}${p.encomendadas ? `<br><span class="pequeno zero">${p.encomendadas} para produzir</span>` : ''}${baixo(p) ? `<br><span class="pequeno ${classeSaldo(p)}">${p.estoque ? 'Baixo' : 'Zerado'}</span>` : ''}</td><td class="n">${p.personalizado ? '' : `<button data-mv="${p.id}">Movimentar</button> `}<button data-ed="${p.id}">Editar</button> ${p.tem_venda || p.data_fim ? `<button data-fim="${p.id}">Data fim</button>` : ''}${p.tem_venda ? '' : ` <button class="perigo" data-ex="${p.id}">Excluir</button>`}</td></tr>`), 'Nenhum produto aqui.')}</section>`;
 }
 // ordem da lista de produtos: a mesma em Vender e Estoque, lembrada em cada aparelho
 const ORDENS = { az: 'Nome: A a Z', za: 'Nome: Z a A', cres: 'Código: crescente', decr: 'Código: decrescente' };

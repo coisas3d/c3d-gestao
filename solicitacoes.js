@@ -21,7 +21,8 @@ document.addEventListener('click', (ev) => {
 // ---------- aviso no menu ----------
 function mostrarAvisos(n) {
   const a = $('nav a[href="#orcar"]'); if (!a) return;
-  a.innerHTML = `Orçar${n ? ` <span class="bolha" aria-label="${n} ${E.vendedor ? 'prontos' : 'para analisar'}">${n}</span>` : ''}`;
+  $('.bolha', a)?.remove();
+  if (n) a.insertAdjacentHTML('beforeend', `<span class="bolha" aria-label="${n} ${E.vendedor ? 'prontos' : 'para analisar'}">${n}</span>`);
 }
 setInterval(async () => {
   if (!token || document.hidden || $('#app').hidden) return;

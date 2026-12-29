@@ -289,7 +289,7 @@ const falhou = (e, trecho) => String(e && e.message).includes(trecho);
 
 // ---------- produtos ----------
 async function inicio(env) {
-  const [p, c, g, s, k] = await env.DB.batch([
+  const [p, c, g, s, k, m] = await env.DB.batch([
     env.DB.prepare(`SELECT p.*, EXISTS (SELECT 1 FROM venda_itens i WHERE i.produto_id = p.id) AS tem_venda,
       (SELECT COALESCE(SUM(i.a_produzir), 0) FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE i.produto_id = p.id AND v.status = 'ok') AS encomendadas,
       (SELECT COUNT(*) FROM midias x WHERE x.produto_id = p.id AND x.tipo = 'video' AND x.pronta = 1) AS videos
@@ -298,8 +298,9 @@ async function inicio(env) {
     env.DB.prepare('SELECT dados FROM config WHERE id = 1'),
     contarAvisos(env, null),
     listarCategorias(env),
+    env.DB.prepare('SELECT COALESCE(SUM(tamanho), 0) AS usado FROM midias'),
   ]);
-  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null, avisos: s.results[0].n, teste: env.corte.ligado, categorias: k.results };
+  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null, avisos: s.results[0].n, teste: env.corte.ligado, categorias: k.results, espaco: { usado: m.results[0].usado, limite: ESPACO_MIDIAS } };
 }
 // gestão: solicitações para analisar; vendedor: orçamentos dele que ficaram prontos
 const contarAvisos = (env, vendedor) => (vendedor
