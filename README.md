@@ -24,6 +24,7 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 ## 3. Uso
 
 - **Vender:** lança o pedido e dá baixa no estoque depois da confirmação.
+- **Encomendas:** produto personalizado, ou sem saldo, entra na fila de produção. O andamento e a data de entrega ficam em Vendas, abrindo o pedido.
 - **Bonificar:** na tela Vender, marca peças que saem de graça, com motivo. Só no acesso com senha. O controle fica em Vendas.
 - **Orçar:** calcula o preço da peça, gera a mensagem para o cliente e guarda os orçamentos. Os custos ficam em Parâmetros, no banco, e não neste repositório.
 - **Vendas:** relatórios com filtros, e cancelamento de pedido (os itens voltam para o estoque).

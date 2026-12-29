@@ -9,6 +9,7 @@
 const VENDEDORES = ['Jellison', 'Jordania', 'Teresinha'];
 const COM_LINK = ['Teresinha']; // entram por link pessoal, sem senha: Vender, as próprias Vendas e Estoque
 const PAGAMENTOS = ['Dinheiro', 'Pix', 'Cartão'];
+const AVISO_PRODUCAO = 'Este pedido entrará na fila de produção. A data de entrega será notificada em breve.';
 const DIAS_DE_LOGIN = 30;
 const MAX_ERROS_SENHA = 10; // por IP, a cada 15 minutos
 
@@ -83,11 +84,13 @@ const TABELAS = [
 
 // Colunas criadas depois da primeira versão. Só acrescenta: nunca apaga dados.
 const COLUNAS_NOVAS = {
-  produtos: { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT' },
-  vendas: { motivo_bonificacao: 'TEXT' },
-  venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER' }, // tabela_cent: preço normal do item bonificado
+  produtos: { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT', personalizado: 'INTEGER NOT NULL DEFAULT 0' },
+  // etapa: vazia = pronta entrega; fila, produzindo, pronto ou entregue = encomenda
+  vendas: { motivo_bonificacao: 'TEXT', observacao: 'TEXT', aviso: 'TEXT', etapa: 'TEXT', entrega_prevista: 'TEXT' },
+  // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
+  venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 3; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 4; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
@@ -216,7 +219,8 @@ function dadosProduto(c) {
     inteiro(c.custo_cent, 'Custo de produção', 0),
     inteiro(c.venda_cent, 'Valor de venda', 0),
     inteiro(c.minimo ?? 0, 'Estoque mínimo', 0),
-    medida(c.altura, 'Altura'), medida(c.largura, 'Largura'), medida(c.espessura, 'Espessura'),
+    medida(c.altura, 'Altura'), medida(c.largura, 'Largura'), medida(c.espessura, 'Profundidade'),
+    c.personalizado ? 1 : 0,
   ];
 }
 function medida(v, nome) { // em milímetros
@@ -245,7 +249,9 @@ const falhou = (e, trecho) => String(e && e.message).includes(trecho);
 // ---------- produtos ----------
 async function inicio(env) {
   const [p, c, g] = await env.DB.batch([
-    env.DB.prepare('SELECT p.*, EXISTS (SELECT 1 FROM venda_itens i WHERE i.produto_id = p.id) AS tem_venda FROM produtos p ORDER BY nome COLLATE NOCASE'),
+    env.DB.prepare(`SELECT p.*, EXISTS (SELECT 1 FROM venda_itens i WHERE i.produto_id = p.id) AS tem_venda,
+      (SELECT COALESCE(SUM(i.a_produzir), 0) FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE i.produto_id = p.id AND v.status = 'ok') AS encomendadas
+      FROM produtos p ORDER BY nome COLLATE NOCASE`),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas GROUP BY cliente ORDER BY u DESC LIMIT 300'),
     env.DB.prepare('SELECT dados FROM config WHERE id = 1'),
   ]);
@@ -253,16 +259,16 @@ async function inicio(env) {
 }
 async function inicioVendedor(env, vendedor) { // sem custos, parâmetros nem clientes dos outros
   const [p, c] = await env.DB.batch([
-    env.DB.prepare('SELECT id, codigo, nome, venda_cent, estoque, minimo, ativo, altura, largura, espessura, data_fim, imagem_em FROM produtos ORDER BY nome COLLATE NOCASE'),
+    env.DB.prepare('SELECT id, codigo, nome, venda_cent, estoque, minimo, ativo, altura, largura, espessura, data_fim, imagem_em, personalizado FROM produtos ORDER BY nome COLLATE NOCASE'),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas WHERE vendedor = ? GROUP BY cliente ORDER BY u DESC LIMIT 300').bind(vendedor),
   ]);
   return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: [vendedor], pagamentos: PAGAMENTOS, vendedor };
 }
 async function criarProduto(env, c) {
   const d = dadosProduto(c);
-  const qtd = inteiro(c.estoque ?? 0, 'Quantidade', 0);
+  const qtd = c.personalizado ? 0 : inteiro(c.estoque ?? 0, 'Quantidade', 0); // personalizado não tem saldo
   const data = dataValida(c.data);
-  const cmds = [env.DB.prepare('INSERT INTO produtos (codigo, nome, custo_cent, venda_cent, minimo, altura, largura, espessura, estoque, criado_em) VALUES (?,?,?,?,?,?,?,?,?,?)').bind(...d, qtd, agora())];
+  const cmds = [env.DB.prepare('INSERT INTO produtos (codigo, nome, custo_cent, venda_cent, minimo, altura, largura, espessura, personalizado, estoque, criado_em) VALUES (?,?,?,?,?,?,?,?,?,?,?)').bind(...d, qtd, agora())];
   if (qtd > 0) {
     cmds.push(env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, data, criado_em)
       SELECT id, 'entrada', ?, estoque, 'Estoque inicial', ?, ? FROM produtos WHERE codigo = ?`).bind(qtd, data, agora(), d[0]));
@@ -277,9 +283,11 @@ async function criarProduto(env, c) {
 async function editarProduto(env, id, c) {
   const d = dadosProduto(c);
   const fim = c.data_fim ? dataValida(c.data_fim) : null;
-  if (!await env.DB.prepare('SELECT 1 AS x FROM produtos WHERE id = ?').bind(id).first()) throw new Erro(404, 'Produto não encontrado.');
+  const atual = await env.DB.prepare('SELECT estoque FROM produtos WHERE id = ?').bind(id).first();
+  if (!atual) throw new Erro(404, 'Produto não encontrado.');
+  if (c.personalizado && atual.estoque) throw new Erro(409, `Este produto tem ${atual.estoque} em estoque. Zere o saldo em Movimentar antes de marcar como personalizado.`);
   try {
-    await env.DB.batch([env.DB.prepare('UPDATE produtos SET codigo=?, nome=?, custo_cent=?, venda_cent=?, minimo=?, altura=?, largura=?, espessura=?, data_fim=? WHERE id=?').bind(...d, fim, id),
+    await env.DB.batch([env.DB.prepare('UPDATE produtos SET codigo=?, nome=?, custo_cent=?, venda_cent=?, minimo=?, altura=?, largura=?, espessura=?, personalizado=?, data_fim=? WHERE id=?').bind(...d, fim, id),
       ...comandosImagem(env, d[0], c)]);
   } catch (e) {
     if (falhou(e, 'UNIQUE')) throw new Erro(409, `Já existe um produto com o código ${d[0]}.`);
@@ -313,8 +321,9 @@ async function movimentar(env, c) {
   const n = inteiro(c.qtd, 'Quantidade', tipo === 'contagem' ? 0 : 1);
   const data = dataValida(c.data);
   const motivo = texto(c.motivo, 'Motivo', 200, false);
-  const p = await env.DB.prepare('SELECT estoque FROM produtos WHERE id = ?').bind(id).first();
+  const p = await env.DB.prepare('SELECT estoque, personalizado FROM produtos WHERE id = ?').bind(id).first();
   if (!p) throw new Erro(404, 'Produto não encontrado.');
+  if (p.personalizado) throw new Erro(400, 'Produto personalizado não tem saldo: ele é feito por encomenda.');
   const delta = tipo === 'entrada' ? n : tipo === 'saida' ? -n : n - p.estoque;
   if (!delta) throw new Erro(400, 'A contagem é igual ao saldo atual. Nada mudou.');
   // Na contagem, só grava se o saldo ainda for o que foi lido.
@@ -343,8 +352,8 @@ async function listarMovimentos(env, q) {
 
 // ---------- vendas ----------
 async function vendaPorChave(env, chave) {
-  const v = await env.DB.prepare('SELECT id, total_cent FROM vendas WHERE chave = ?').bind(chave).first();
-  return v && { ok: true, id: v.id, total_cent: v.total_cent };
+  const v = await env.DB.prepare('SELECT id, total_cent, etapa FROM vendas WHERE chave = ?').bind(chave).first();
+  return v && { ok: true, id: v.id, total_cent: v.total_cent, etapa: v.etapa };
 }
 async function criarVenda(env, c, gestor) {
   const chave = texto(c.chave, 'chave', 64);
@@ -354,6 +363,7 @@ async function criarVenda(env, c, gestor) {
   const vendedor = escolha(c.vendedor, VENDEDORES, 'vendedor');
   const cliente = texto(c.cliente, 'nome do cliente', 120);
   const data = dataValida(c.data);
+  const observacao = texto(c.observacao, 'Observação', 1000, false);
   if (!Array.isArray(c.itens) || !c.itens.length || c.itens.length > 40) throw new Erro(400, 'Adicione de 1 a 40 produtos ao pedido.');
 
   // qtd é o total de peças; bonus é quantas delas saem de graça
@@ -372,18 +382,22 @@ async function criarVenda(env, c, gestor) {
   const { results } = await env.DB.prepare(`SELECT * FROM produtos WHERE (data_fim IS NULL OR data_fim > ?) AND id IN (${ids.map(() => '?').join(',')})`).bind(data, ...ids).all();
   if (results.length !== ids.length) throw new Erro(409, 'Um dos produtos não está mais disponível. Atualize a tela.');
 
-  let subtotal = 0, custo = 0;
+  let subtotal = 0, custo = 0, produzir = 0;
   const linhas = []; // um produto pode ter duas linhas: a paga e a bonificada
   for (const p of results) {
     const { qtd, bonus } = itens.get(p.id), pagas = qtd - bonus;
-    if (p.estoque < qtd) throw new Erro(409, `Estoque insuficiente: ${p.nome} tem ${p.estoque}.`);
+    let saldo = p.personalizado ? 0 : p.estoque; // o que der sai do estoque; o resto entra na produção
+    const separar = (n) => { const s = Math.min(saldo, n); saldo -= s; produzir += n - s; return { s, falta: n - s }; };
     subtotal += p.venda_cent * pagas;
     custo += p.custo_cent * qtd;
-    const base = { id: p.id, codigo: p.codigo, nome: p.nome, custo: p.custo_cent, tabela: p.venda_cent };
+    const base = { id: p.id, codigo: p.codigo, nome: p.nome, custo: p.custo_cent, tabela: p.venda_cent, pers: p.personalizado };
+    const a = separar(pagas), b = separar(bonus);
     // depois: peças do mesmo produto que ainda saem na linha seguinte (para o saldo do histórico)
-    if (pagas) linhas.push({ ...base, q: pagas, venda: p.venda_cent, bonus: 0, depois: bonus });
-    if (bonus) linhas.push({ ...base, q: bonus, venda: 0, bonus: 1, depois: 0 });
+    if (pagas) linhas.push({ ...base, ...a, q: pagas, venda: p.venda_cent, bonus: 0, depois: b.s });
+    if (bonus) linhas.push({ ...base, ...b, q: bonus, venda: 0, bonus: 1, depois: 0 });
   }
+  // A tela informa quantas peças vão para a produção; se não bater, o estoque mudou e a pessoa precisa conferir.
+  if (produzir !== (c.a_produzir ?? 0)) throw new Erro(409, 'O estoque mudou agora há pouco. Confira o pedido e confirme de novo.');
   const desconto = inteiro(c.desconto_cent ?? 0, 'Desconto', 0, subtotal);
   const total = subtotal - desconto;
   if (total !== c.total_cent) throw new Erro(409, 'O preço de um produto mudou. Confira o pedido e confirme de novo.');
@@ -391,17 +405,17 @@ async function criarVenda(env, c, gestor) {
   const t = agora(), j = JSON.stringify(linhas), x = (k) => `json_extract(j.value, '$.${k}')`;
   // Poucos comandos, qualquer que seja o número de itens: o plano gratuito limita as consultas por acesso.
   const cmds = [
-    env.DB.prepare(`INSERT INTO vendas (chave, vendedor, cliente, data, pagamento, subtotal_cent, desconto_cent, total_cent, custo_cent, motivo_bonificacao, criado_em)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(chave, vendedor, cliente, data, pagamento, subtotal, desconto, total, custo, motivo, t),
-    env.DB.prepare(`UPDATE produtos SET estoque = estoque - (SELECT SUM(${x('q')}) FROM json_each(?) j WHERE ${x('id')} = produtos.id)
+    env.DB.prepare(`INSERT INTO vendas (chave, vendedor, cliente, data, pagamento, subtotal_cent, desconto_cent, total_cent, custo_cent, motivo_bonificacao, observacao, aviso, etapa, criado_em)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(chave, vendedor, cliente, data, pagamento, subtotal, desconto, total, custo, motivo, observacao, produzir ? AVISO_PRODUCAO : null, produzir ? 'fila' : null, t),
+    env.DB.prepare(`UPDATE produtos SET estoque = estoque - (SELECT SUM(${x('s')}) FROM json_each(?) j WHERE ${x('id')} = produtos.id)
       WHERE id IN (SELECT ${x('id')} FROM json_each(?) j)`).bind(j, j),
-    env.DB.prepare(`INSERT INTO venda_itens (venda_id, produto_id, codigo, nome, qtd, venda_cent, custo_cent, bonificado, tabela_cent)
-      SELECT v.id, ${x('id')}, ${x('codigo')}, ${x('nome')}, ${x('q')}, ${x('venda')}, ${x('custo')}, ${x('bonus')}, ${x('tabela')}
+    env.DB.prepare(`INSERT INTO venda_itens (venda_id, produto_id, codigo, nome, qtd, venda_cent, custo_cent, bonificado, tabela_cent, a_produzir, personalizado)
+      SELECT v.id, ${x('id')}, ${x('codigo')}, ${x('nome')}, ${x('q')}, ${x('venda')}, ${x('custo')}, ${x('bonus')}, ${x('tabela')}, ${x('falta')}, ${x('pers')}
       FROM json_each(?) j JOIN vendas v ON v.chave = ? ORDER BY j.key`).bind(j, chave),
     env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, venda_id, data, criado_em)
-      SELECT p.id, CASE ${x('bonus')} WHEN 1 THEN 'bonificacao' ELSE 'venda' END, -${x('q')}, p.estoque + ${x('depois')},
+      SELECT p.id, CASE ${x('bonus')} WHEN 1 THEN 'bonificacao' ELSE 'venda' END, -${x('s')}, p.estoque + ${x('depois')},
         CASE ${x('bonus')} WHEN 1 THEN ? ELSE ? END, v.id, ?, ?
-      FROM json_each(?) j JOIN produtos p ON p.id = ${x('id')} JOIN vendas v ON v.chave = ? ORDER BY j.key`)
+      FROM json_each(?) j JOIN produtos p ON p.id = ${x('id')} JOIN vendas v ON v.chave = ? WHERE ${x('s')} > 0 ORDER BY j.key`)
       .bind(`${cliente}: ${motivo}`, cliente, data, t, j, chave),
   ];
   // O batch é uma transação: ou grava tudo, ou nada.
@@ -418,30 +432,74 @@ async function cancelarVenda(env, id, c) {
   const v = await env.DB.prepare('SELECT status FROM vendas WHERE id = ?').bind(id).first();
   if (!v) throw new Erro(404, 'Pedido não encontrado.');
   if (v.status !== 'ok') throw new Erro(409, 'Este pedido já foi cancelado.');
+  // Só volta ao estoque o que já existe: nem o que faltava produzir, nem peça personalizada.
   // Tudo depende de o pedido ainda estar 'ok', para nunca devolver o estoque duas vezes.
   const aindaOk = "EXISTS (SELECT 1 FROM vendas WHERE id = ? AND status = 'ok')";
   await env.DB.batch([
-    env.DB.prepare(`UPDATE produtos SET estoque = estoque + (SELECT SUM(qtd) FROM venda_itens WHERE venda_id = ? AND produto_id = produtos.id)
-      WHERE id IN (SELECT produto_id FROM venda_itens WHERE venda_id = ?) AND ${aindaOk}`).bind(id, id, id),
+    env.DB.prepare(`UPDATE produtos SET estoque = estoque + (SELECT SUM(qtd - a_produzir) FROM venda_itens WHERE venda_id = ? AND produto_id = produtos.id)
+      WHERE id IN (SELECT produto_id FROM venda_itens WHERE venda_id = ? AND personalizado = 0) AND ${aindaOk}`).bind(id, id, id),
     env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, venda_id, data, criado_em)
-      SELECT p.id, 'cancelamento', SUM(i.qtd), p.estoque, ?, i.venda_id, ?, ? FROM venda_itens i JOIN produtos p ON p.id = i.produto_id
-      WHERE i.venda_id = ? AND ${aindaOk} GROUP BY p.id`).bind(motivo, data, agora(), id, id),
+      SELECT p.id, 'cancelamento', SUM(i.qtd - i.a_produzir), p.estoque, ?, i.venda_id, ?, ? FROM venda_itens i JOIN produtos p ON p.id = i.produto_id
+      WHERE i.venda_id = ? AND i.personalizado = 0 AND ${aindaOk} GROUP BY p.id HAVING SUM(i.qtd - i.a_produzir) > 0`).bind(motivo, data, agora(), id, id),
     env.DB.prepare(`UPDATE vendas SET status = 'cancelada', motivo_cancelamento = ? WHERE id = ? AND status = 'ok'`).bind(motivo, id),
   ]);
   return { ok: true };
 }
 // vendedor: quando informado, só os pedidos dessa pessoa e sem nenhum custo
-async function listarVendas(env, q, vendedor = null) {
-  const de = dataValida(q.get('de')), ate = dataValida(q.get('ate'));
-  const filtro = 'v.data BETWEEN ? AND ? AND (? IS NULL OR v.vendedor = ?)';
+async function buscarVendas(env, filtro, params, vendedor) {
+  const onde = `${filtro} AND (? IS NULL OR v.vendedor = ?)`, b = [...params, vendedor, vendedor];
   const [v, i] = await env.DB.batch([
-    env.DB.prepare(`SELECT v.* FROM vendas v WHERE ${filtro} ORDER BY v.data DESC, v.id DESC`).bind(de, ate, vendedor, vendedor),
-    env.DB.prepare(`SELECT i.* FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE ${filtro} ORDER BY i.id`).bind(de, ate, vendedor, vendedor),
+    env.DB.prepare(`SELECT v.* FROM vendas v WHERE ${onde} ORDER BY v.data DESC, v.id DESC`).bind(...b),
+    env.DB.prepare(`SELECT i.* FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE ${onde} ORDER BY i.id`).bind(...b),
   ]);
   const limpar = (x) => { delete x.chave; if (vendedor) delete x.custo_cent; return x; };
   const porVenda = new Map(v.results.map((x) => [x.id, Object.assign(limpar(x), { itens: [] })]));
   for (const x of i.results) porVenda.get(x.venda_id)?.itens.push(limpar(x));
   return { vendas: v.results };
+}
+const listarVendas = (env, q, vendedor = null) => buscarVendas(env, 'v.data BETWEEN ? AND ?', [dataValida(q.get('de')), dataValida(q.get('ate'))], vendedor);
+// Encomendas ainda não entregues, de qualquer data
+const listarProducao = (env, vendedor = null) => buscarVendas(env, "v.status = 'ok' AND v.etapa IN ('fila', 'produzindo', 'pronto')", [], vendedor);
+
+async function mudarProducao(env, id, c) {
+  const etapa = escolha(c.etapa, ['fila', 'produzindo', 'pronto', 'entregue'], 'etapa');
+  const entrega = c.entrega_prevista ? dataValida(c.entrega_prevista) : null;
+  const data = dataValida(c.data);
+  const v = await env.DB.prepare('SELECT status, etapa FROM vendas WHERE id = ?').bind(id).first();
+  if (!v) throw new Erro(404, 'Pedido não encontrado.');
+  if (v.status !== 'ok') throw new Erro(409, 'Este pedido foi cancelado.');
+  if (!v.etapa) throw new Erro(400, 'Este pedido é de pronta entrega.');
+  const { results } = await env.DB.prepare('SELECT id, produto_id, a_produzir, bonificado, personalizado FROM venda_itens WHERE venda_id = ? AND a_produzir > 0 ORDER BY id').bind(id).all();
+  const mudar = env.DB.prepare("UPDATE vendas SET etapa = ?, entrega_prevista = ? WHERE id = ? AND status = 'ok'").bind(etapa, entrega, id);
+  if (etapa === 'fila' || etapa === 'produzindo') {
+    if (!results.length) throw new Erro(409, 'As peças deste pedido já ficaram prontas.');
+    await mudar.run();
+    return { ok: true };
+  }
+  // Ficou pronto: cada item foi produzido para o pedido ou separado do estoque.
+  const linhas = results.map((i) => ({ item: i.id, id: i.produto_id, n: i.a_produzir, bonus: i.bonificado, est: !i.personalizado && c.origem?.[i.id] === 'estoque' ? 1 : 0 }));
+  linhas.forEach((l, k) => { l.depois = linhas.slice(k + 1).reduce((a, x) => a + (x.id === l.id && x.est ? x.n : 0), 0); });
+  const j = JSON.stringify(linhas), x = (k) => `json_extract(j.value, '$.${k}')`;
+  // Só vale para o que ainda está pendente: repetir o envio não mexe no estoque de novo.
+  const pend = `FROM json_each(?) j JOIN venda_itens i ON i.id = ${x('item')} AND i.a_produzir = ${x('n')} JOIN vendas v ON v.id = i.venda_id AND v.status = 'ok'`;
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE produtos SET estoque = estoque - (SELECT SUM(${x('n')}) ${pend} WHERE ${x('est')} = 1 AND i.produto_id = produtos.id)
+        WHERE id IN (SELECT i.produto_id ${pend} WHERE ${x('est')} = 1)`).bind(j, j),
+      env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, venda_id, data, criado_em)
+        SELECT p.id, 'producao', ${x('n')}, p.estoque + ${x('depois')} + ${x('n')}, 'Produzido para ' || v.cliente, v.id, ?, ? ${pend} JOIN produtos p ON p.id = i.produto_id
+        WHERE ${x('est')} = 0 ORDER BY j.key`).bind(data, agora(), j),
+      env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, venda_id, data, criado_em)
+        SELECT p.id, CASE i.bonificado WHEN 1 THEN 'bonificacao' ELSE 'venda' END, -${x('n')}, p.estoque + ${x('depois')}, v.cliente, v.id, ?, ? ${pend} JOIN produtos p ON p.id = i.produto_id
+        ORDER BY j.key`).bind(data, agora(), j),
+      env.DB.prepare(`UPDATE venda_itens SET a_produzir = 0 WHERE venda_id = ? AND EXISTS (SELECT 1 FROM vendas WHERE id = ? AND status = 'ok')`).bind(id, id),
+      mudar,
+    ]);
+  } catch (e) {
+    if (falhou(e, 'CHECK')) throw new Erro(409, 'O estoque não tem peças suficientes para separar. Marque como produzido ou lance a entrada antes.');
+    throw e;
+  }
+  return { ok: true };
 }
 
 // ---------- calculadora e orçamentos ----------
@@ -512,6 +570,7 @@ async function rotear(req, env) {
   if (!quem.gestor) {
     if (rota === 'GET /inicio') return inicioVendedor(env, quem.vendedor);
     if (rota === 'GET /vendas') return listarVendas(env, url.searchParams, quem.vendedor);
+    if (rota === 'GET /producao') return listarProducao(env, quem.vendedor);
     if (rota === 'POST /vendas') return criarVenda(env, { ...corpo, vendedor: quem.vendedor, desconto_cent: 0 }, false);
     throw new Erro(403, 'Esta área é só para a gestão.');
   }
@@ -527,6 +586,8 @@ async function rotear(req, env) {
   if (rota === 'GET /movimentos') return listarMovimentos(env, url.searchParams);
   if (rota === 'POST /vendas') return criarVenda(env, corpo, true);
   if (rota === 'GET /vendas') return listarVendas(env, url.searchParams);
+  if (rota === 'GET /producao') return listarProducao(env);
+  if ((m = /^PUT \/vendas\/(\d+)\/producao$/.exec(rota))) return mudarProducao(env, +m[1], corpo);
   if ((m = /^POST \/vendas\/(\d+)\/cancelar$/.exec(rota))) return cancelarVenda(env, +m[1], corpo);
   if (rota === 'PUT /config') return salvarConfig(env, corpo);
   if (rota === 'GET /orcamentos') return listarOrcamentos(env);
