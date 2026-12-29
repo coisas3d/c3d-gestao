@@ -3,10 +3,11 @@
   Cole este arquivo inteiro num Worker da Cloudflare.
   Configuração necessária no Worker:
     - Binding D1 chamado DB
-    - Variável secreta APP_SENHA (mínimo de 8 caracteres)
+    - Variável secreta APP_SENHA (mínimo de 8 caracteres): senha da gestão
   As tabelas são criadas sozinhas no primeiro acesso.
 */
 const VENDEDORES = ['Jellison', 'Jordania', 'Teresinha'];
+const COM_LINK = ['Teresinha']; // entram por link pessoal, sem senha, só em Vender e Estoque
 const PAGAMENTOS = ['Dinheiro', 'Pix', 'Cartão'];
 const DIAS_DE_LOGIN = 30;
 const MAX_ERROS_SENHA = 10; // por IP, a cada 15 minutos
@@ -70,6 +71,7 @@ const TABELAS = [
     status TEXT NOT NULL DEFAULT 'aberto',
     dados TEXT NOT NULL,
     criado_em TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS acessos (vendedor TEXT PRIMARY KEY, codigo_hash TEXT NOT NULL UNIQUE, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS erros_senha (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_vendas_data ON vendas (data)`,
   `CREATE INDEX IF NOT EXISTS i_itens_venda ON venda_itens (venda_id)`,
@@ -107,12 +109,36 @@ async function criarToken(env) {
   const exp = String(Date.now() + DIAS_DE_LOGIN * 864e5);
   return exp + '.' + hex(await crypto.subtle.sign('HMAC', await chaveHmac(segredo(env)), enc.encode('login:' + exp)));
 }
+const resumo = async (t) => hex(await crypto.subtle.digest('SHA-256', enc.encode(t)));
+// Devolve quem está usando: { gestor: true } ou { gestor: false, vendedor }
 async function exigirLogin(req, env) {
-  const s = segredo(env);
-  const m = /^Bearer (\d{1,15})\.([0-9a-f]{64})$/.exec(req.headers.get('Authorization') || '');
+  const s = segredo(env), cab = req.headers.get('Authorization') || '';
+  const link = /^Bearer v_([0-9a-f]{48})$/.exec(cab);
+  if (link) {
+    const a = await env.DB.prepare('SELECT vendedor FROM acessos WHERE codigo_hash = ?').bind(await resumo(link[1])).first();
+    if (!a || !COM_LINK.includes(a.vendedor)) throw new Erro(401, 'Este link não vale mais. Peça um novo ao Jellison.');
+    return { gestor: false, vendedor: a.vendedor };
+  }
+  const m = /^Bearer (\d{1,15})\.([0-9a-f]{64})$/.exec(cab);
   const ok = m && Number(m[1]) > Date.now() &&
     await crypto.subtle.verify('HMAC', await chaveHmac(s), deHex(m[2]), enc.encode('login:' + m[1]));
   if (!ok) throw new Erro(401, 'Entre com a senha para continuar.');
+  return { gestor: true };
+}
+async function listarAcessos(env) {
+  const { results } = await env.DB.prepare('SELECT vendedor, criado_em FROM acessos').all();
+  return { acessos: COM_LINK.map((v) => ({ vendedor: v, criado_em: results.find((a) => a.vendedor === v)?.criado_em || null })) };
+}
+async function criarAcesso(env, c) { // um link novo cancela o anterior da mesma pessoa
+  const v = escolha(c.vendedor, COM_LINK, 'vendedor');
+  const codigo = hex(crypto.getRandomValues(new Uint8Array(24)));
+  await env.DB.prepare('INSERT INTO acessos (vendedor, codigo_hash, criado_em) VALUES (?,?,?) ON CONFLICT (vendedor) DO UPDATE SET codigo_hash = excluded.codigo_hash, criado_em = excluded.criado_em')
+    .bind(v, await resumo(codigo), agora()).run();
+  return { codigo };
+}
+async function cancelarAcesso(env, c) {
+  await env.DB.prepare('DELETE FROM acessos WHERE vendedor = ?').bind(escolha(c.vendedor, COM_LINK, 'vendedor')).run();
+  return { ok: true };
 }
 async function entrar(req, env, corpo) {
   const s = segredo(env);
@@ -173,6 +199,13 @@ async function inicio(env) {
     env.DB.prepare('SELECT dados FROM config WHERE id = 1'),
   ]);
   return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null };
+}
+async function inicioVendedor(env, vendedor) { // sem custos, parâmetros nem clientes dos outros
+  const [p, c] = await env.DB.batch([
+    env.DB.prepare('SELECT id, codigo, nome, venda_cent, estoque, minimo, ativo FROM produtos WHERE ativo = 1 ORDER BY nome COLLATE NOCASE'),
+    env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas WHERE vendedor = ? GROUP BY cliente ORDER BY u DESC LIMIT 300').bind(vendedor),
+  ]);
+  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: [vendedor], pagamentos: PAGAMENTOS, vendedor };
 }
 async function criarProduto(env, c) {
   const d = dadosProduto(c);
@@ -386,8 +419,16 @@ async function rotear(req, env) {
     if (!corpo || typeof corpo !== 'object') throw new Erro(400, 'Dados inválidos.');
   }
   if (rota === 'POST /entrar') return entrar(req, env, corpo);
-  await exigirLogin(req, env);
+  const quem = await exigirLogin(req, env);
+  if (!quem.gestor) {
+    if (rota === 'GET /inicio') return inicioVendedor(env, quem.vendedor);
+    if (rota === 'POST /vendas') return criarVenda(env, { ...corpo, vendedor: quem.vendedor, desconto_cent: 0 });
+    throw new Erro(403, 'Esta área é só para a gestão.');
+  }
   let m;
+  if (rota === 'GET /acessos') return listarAcessos(env);
+  if (rota === 'POST /acessos') return criarAcesso(env, corpo);
+  if (rota === 'POST /acessos/cancelar') return cancelarAcesso(env, corpo);
   if (rota === 'GET /inicio') return inicio(env);
   if (rota === 'POST /produtos') return criarProduto(env, corpo);
   if ((m = /^PUT \/produtos\/(\d+)$/.exec(rota))) return editarProduto(env, +m[1], corpo);

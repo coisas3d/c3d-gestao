@@ -16,7 +16,12 @@ const guarda = {
   ler() { try { return localStorage.getItem('c3d-token') || ''; } catch { return ''; } },
   por(t) { try { t ? localStorage.setItem('c3d-token', t) : localStorage.removeItem('c3d-token'); } catch { /* navegador sem armazenamento */ } },
 };
-let token = guarda.ler();
+// Link pessoal: ...#acesso=CÓDIGO. O código fica no endereço para o ícone da tela inicial continuar funcionando.
+const codigoLink = (/^#acesso=([0-9a-f]{48})$/.exec(location.hash) || [])[1];
+let token = codigoLink ? 'v_' + codigoLink : guarda.ler();
+const porLink = token.startsWith('v_');
+if (codigoLink && (!guarda.ler() || guarda.ler().startsWith('v_'))) guarda.por(token);
+if (porLink) { document.documentElement.classList.add('simples'); $('link[rel=manifest]').remove(); }
 let E = { produtos: [], clientes: [], vendedores: [], pagamentos: [] };
 let pedido = pedidoNovo();
 function pedidoNovo() { return { vendedor: '', cliente: '', data: hoje(), pagamento: '', desconto: '', itens: new Map(), chave: '' }; }
@@ -41,6 +46,7 @@ async function api(metodo, rota, corpo) {
     });
   } catch { throw new Error('Sem conexão com o servidor. Confira a internet e tente de novo.'); }
   const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && porLink) { linkInvalido(); throw new Error(d.erro); }
   if (r.status === 401 && rota !== '/entrar') { sair(); throw new Error('Entre de novo com a senha.'); }
   if (!r.ok) throw new Error(d.erro || 'O servidor não respondeu como esperado.');
   return d;
@@ -55,7 +61,38 @@ function sair() {
   if ($('#dlg').open) $('#dlg').close();
   $('#app').hidden = true; $('#login').hidden = false; $('#tela').innerHTML = '';
 }
-$('#sair').onclick = sair;
+function linkInvalido() {
+  guarda.por(''); token = '';
+  if ($('#dlg').open) $('#dlg').close();
+  $('#login').hidden = true; $('#app').hidden = false; $('header').hidden = true;
+  $('#tela').innerHTML = '<div class="cartao"><h1>Seu link não vale mais</h1><p>Peça um link novo ao Jellison ou à Jordania.</p></div>';
+}
+$('#conta').onclick = async () => {
+  let lista;
+  try { lista = (await api('GET', '/acessos')).acessos; } catch (e) { avisar(e.message); return; }
+  const f = janela(`<h2>Acessos</h2>${lista.map((x) => `<div class="pilha"><div><b>${esc(x.vendedor)}</b><br><span class="fraco pequeno">${x.criado_em ? `Link criado em ${new Date(x.criado_em).toLocaleDateString('pt-BR')}` : 'Ainda sem link'}. Só vende e consulta o estoque.</span></div>
+    <div class="acoes" style="justify-content:flex-start"><button type="button" data-criar="${esc(x.vendedor)}">${x.criado_em ? 'Trocar o link' : 'Criar link'}</button>${x.criado_em ? `<button type="button" class="perigo" data-cancelar="${esc(x.vendedor)}">Cancelar acesso</button>` : ''}</div></div>`).join('')}
+    <p class="fraco pequeno" style="margin:0">Quem tem o link entra sem senha. Trocar ou cancelar bloqueia o link anterior.</p>
+    <p class="erro" role="alert"></p><div class="acoes"><button type="button" id="sair">Sair deste aparelho</button><button type="button" data-fechar>Fechar</button></div>`, async () => {});
+  $('#sair', f).onclick = sair;
+  f.onclick = async (ev) => {
+    const b = ev.target.closest('[data-criar],[data-cancelar]'); if (!b) return;
+    b.disabled = true;
+    try {
+      if (b.dataset.cancelar) { await api('POST', '/acessos/cancelar', { vendedor: b.dataset.cancelar }); $('#dlg').close(); avisar('Acesso cancelado.'); return; }
+      mostrarLink(b.dataset.criar, (await api('POST', '/acessos', { vendedor: b.dataset.criar })).codigo);
+    } catch (e) { $('.erro', f).textContent = e.message; b.disabled = false; }
+  };
+};
+function mostrarLink(nome, codigo) {
+  const link = location.origin + location.pathname + '#acesso=' + codigo;
+  const msg = `Oi, ${nome}! Este é o seu link para lançar os pedidos da Coisas 3D. É só tocar, não precisa de senha:\n${link}\n\nEle é só seu, não envie para ninguém.`;
+  $('#dlg').close();
+  const f = janela(`<h2>Link de ${esc(nome)}</h2><p style="margin:0">Mande só para ${esc(nome)}. Ele não aparece de novo: se perder, crie outro.</p><input readonly aria-label="Link" value="${esc(link)}">
+    <div class="grade"><a class="botao" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar no WhatsApp</a><button type="button" id="copiar">Copiar link</button></div>
+    <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button></div>`, async () => {});
+  $('#copiar', f).onclick = async () => { try { await navigator.clipboard.writeText(link); $('#copiar', f).textContent = 'Copiado'; } catch { $('input', f).select(); $('.erro', f).textContent = 'Copie o link selecionado acima.'; } };
+}
 $('#f-login').onsubmit = async (ev) => {
   ev.preventDefault();
   const f = ev.target, b = $('button', f), erro = $('.erro', f);
@@ -71,17 +108,26 @@ async function abrir() {
   $('#login').hidden = true; $('#app').hidden = false;
   await navegar();
 }
+let telaLink = 'vender';
 const TELAS = { vender: telaVender, orcar: () => telaOrcar(), vendas: telaVendas, estoque: telaEstoque, movimentos: telaMovimentos };
-let vez = 0;
+if (porLink) {
+  // a navegação não mexe no endereço, que guarda o código do link
+  for (const k of ['orcar', 'vendas', 'estoque', 'movimentos']) delete TELAS[k];
+  TELAS.consulta = telaConsulta;
+  $('nav').innerHTML = '<a href="#vender">Vender</a><a href="#consulta">Estoque</a>';
+  $('#conta').hidden = true;
+  $('nav').onclick = (ev) => { const l = ev.target.closest('a'); if (l) { ev.preventDefault(); telaLink = l.hash.slice(1); navegar(); } };
+}
+let vez = 0, telaAtual = '';
 async function navegar() {
   if (!token) return;
-  const nome = TELAS[location.hash.slice(1)] ? location.hash.slice(1) : 'vender';
+  const pedida = porLink ? telaLink : location.hash.slice(1), nome = TELAS[pedida] ? pedida : 'vender';
   $$('nav a').forEach((a) => (a.hash === '#' + nome ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   const minha = ++vez;
   try {
     await recarregar();
-    if (minha === vez) TELAS[nome]();
-  } catch (e) { if (minha === vez) $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
+    if (minha === vez) { TELAS[nome](); if (nome !== telaAtual) scrollTo(0, 0); telaAtual = nome; }
+  } catch (e) { if (token && minha === vez) $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
 }
 addEventListener('hashchange', navegar);
 
@@ -109,22 +155,35 @@ const acoes = (sim, nao = 'Voltar') => `<p class="erro" role="alert"></p><div cl
 const opcoesRadio = (nome, lista, atual) => `<div class="opcoes">${lista.map((v) => `<label><input type="radio" name="${nome}" value="${esc(v)}" ${v === atual ? 'checked' : ''}><span>${esc(v)}</span></label>`).join('')}</div>`;
 const classeSaldo = (p, s = p.estoque) => (s <= 0 ? 'zero' : s <= p.minimo ? 'baixo' : 'fraco');
 
+// ---------- consulta de estoque (acesso por link) ----------
+function telaConsulta() {
+  $('#tela').onclick = null;
+  $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1></div><section class="cartao"><input id="busca" type="search" placeholder="Buscar por código ou nome" aria-label="Buscar produto"><div id="res"></div></section>`;
+  const mostrar = () => {
+    const t = semAcento($('#busca').value.trim());
+    $('#res').innerHTML = tabela(['Produto', '#Preço', '#Saldo'], E.produtos.filter((p) => !t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))
+      .map((p) => `<tr><td>${esc(p.nome)}<br><span class="fraco pequeno">Cód. ${p.codigo}</span></td><td class="n">${p.venda_cent ? reais(p.venda_cent) : '--'}</td><td class="n"><b class="${p.estoque ? '' : 'zero'}">${p.estoque || 'Zerado'}</b></td></tr>`), 'Nenhum produto encontrado.');
+  };
+  $('#busca').oninput = mostrar; mostrar();
+}
+
 // ---------- vender ----------
 function telaVender() {
+  if (E.vendedor) pedido.vendedor = E.vendedor;
   $('#tela').onclick = null;
   $('#tela').innerHTML = `
-  <div class="topo"><h1>Nova venda</h1></div>
+  <div class="topo"><h1>${E.vendedor ? `Olá, ${esc(E.vendedor)}` : 'Nova venda'}</h1></div>
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="venda">
     <section class="cartao"><h2>Produtos em estoque</h2>
       <input id="busca" type="search" placeholder="Buscar por código ou nome" aria-label="Buscar produto">
       <ul class="lista" id="lista"></ul></section>
     <form id="f-venda" class="cartao pilha" novalidate>
-      <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedores, pedido.vendedor)}</fieldset>
+      ${E.vendedor ? '' : `<fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedores, pedido.vendedor)}</fieldset>`}
       <label>Cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(pedido.cliente)}"></label>
       <label>Data da venda <input type="date" name="data" value="${pedido.data}"></label>
       <div><h2>Itens do pedido</h2><ul class="carrinho" id="carrinho"></ul></div>
-      <label>Desconto (R$) <input name="desconto" inputmode="decimal" placeholder="0,00" value="${esc(pedido.desconto)}"></label>
+      ${E.vendedor ? '' : `<label>Desconto (R$) <input name="desconto" inputmode="decimal" placeholder="0,00" value="${esc(pedido.desconto)}"></label>`}
       <fieldset><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, pedido.pagamento)}</fieldset>
       <div class="total"><span>Total do pedido</span><strong class="num" id="total"></strong></div>
       <p class="erro" role="alert"></p>

@@ -11,7 +11,7 @@ O repositório é público. Nunca coloque aqui senhas, planilhas ou dados de cli
 2. Crie um **Worker** chamado `c3d-gestao`.
 3. Em **Edit code**, apague o exemplo, cole todo o conteúdo de `servidor/worker.js` e clique em **Deploy**.
 4. Nas configurações do Worker, adicione um **binding** do tipo D1: nome `DB`, banco `c3d-gestao`.
-5. Adicione a variável `APP_SENHA`, do tipo **Secret**, com a senha de acesso (mínimo de 8 caracteres; prefira 12 ou mais).
+5. Adicione a variável `APP_SENHA`, do tipo **Secret**, com a senha da gestão (mínimo de 8 caracteres; prefira 12 ou mais).
 6. Abra o endereço do Worker. Deve aparecer `{"servico":"Coisas 3D Gestão","ok":true}`.
 7. Se o endereço for diferente do que está em `config.js`, corrija o arquivo.
 
@@ -29,5 +29,10 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 - **Estoque:** cadastro, entradas, saídas, contagem e importação de CSV.
 - **Movimentos:** histórico de tudo que entrou e saiu.
 
-Trocar a `APP_SENHA` desconecta todos os aparelhos.
-Para mudar vendedores ou formas de pagamento, edite as duas primeiras listas de `servidor/worker.js` e publique o Worker de novo.
+## Acessos
+
+- **Jellison e Jordania** entram com a senha (`APP_SENHA`) e veem tudo.
+- **Teresinha** entra por um link pessoal, sem senha, e só vê Vender e a consulta de estoque. O link é criado, trocado ou cancelado em **Conta**.
+
+Trocar a `APP_SENHA` desconecta os aparelhos da gestão. O link da Teresinha continua valendo.
+Para mudar vendedores ou formas de pagamento, edite as listas do começo de `servidor/worker.js` e publique o Worker de novo.
