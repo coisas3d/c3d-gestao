@@ -85,6 +85,8 @@ const TABELAS = [
   `CREATE TABLE IF NOT EXISTS solicitacao_fotos (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, tipo TEXT NOT NULL, imagem TEXT NOT NULL, mini TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_sol_itens ON solicitacao_itens (solicitacao_id)`,
   `CREATE INDEX IF NOT EXISTS i_sol_fotos ON solicitacao_fotos (item_id)`,
+  // existe uma linha aqui só enquanto o modo de teste está ligado; guarda o último registro de verdade de cada tabela
+  `CREATE TABLE IF NOT EXISTS modo_teste (id INTEGER PRIMARY KEY CHECK (id = 1), desde TEXT NOT NULL, mov INTEGER NOT NULL, venda INTEGER NOT NULL, sol INTEGER NOT NULL, orc INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS acessos (vendedor TEXT PRIMARY KEY, codigo_hash TEXT NOT NULL UNIQUE, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS erros_senha (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_vendas_data ON vendas (data)`,
@@ -100,7 +102,7 @@ const COLUNAS_NOVAS = {
   // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
   venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 5; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 6; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
@@ -127,7 +129,7 @@ class Erro extends Error {
 
 const CABECALHOS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Modo',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
   'Access-Control-Max-Age': '86400',
   'Cache-Control': 'no-store',
@@ -266,19 +268,19 @@ async function inicio(env) {
     env.DB.prepare('SELECT dados FROM config WHERE id = 1'),
     contarAvisos(env, null),
   ]);
-  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null, avisos: s.results[0].n };
+  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null, avisos: s.results[0].n, teste: env.corte.ligado };
 }
 // gestão: solicitações para analisar; vendedor: orçamentos dele que ficaram prontos
 const contarAvisos = (env, vendedor) => (vendedor
-  ? env.DB.prepare("SELECT COUNT(*) AS n FROM solicitacoes WHERE status = 'respondida' AND vendedor = ?").bind(vendedor)
-  : env.DB.prepare("SELECT COUNT(*) AS n FROM solicitacoes WHERE status = 'nova'"));
+  ? env.DB.prepare("SELECT COUNT(*) AS n FROM solicitacoes WHERE status = 'respondida' AND vendedor = ? AND id > ?").bind(vendedor, env.corte.sol)
+  : env.DB.prepare("SELECT COUNT(*) AS n FROM solicitacoes WHERE status = 'nova' AND id > ?").bind(env.corte.sol));
 async function inicioVendedor(env, vendedor) { // sem custos, parâmetros nem clientes dos outros
   const [p, c, s] = await env.DB.batch([
     env.DB.prepare('SELECT id, codigo, nome, venda_cent, estoque, minimo, ativo, altura, largura, espessura, data_fim, imagem_em, personalizado FROM produtos ORDER BY nome COLLATE NOCASE'),
     env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas WHERE vendedor = ? GROUP BY cliente ORDER BY u DESC LIMIT 300').bind(vendedor),
     contarAvisos(env, vendedor),
   ]);
-  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: [vendedor], pagamentos: PAGAMENTOS, vendedor, avisos: s.results[0].n };
+  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: [vendedor], pagamentos: PAGAMENTOS, vendedor, avisos: s.results[0].n, teste: env.corte.ligado };
 }
 async function criarProduto(env, c) {
   const d = dadosProduto(c);
@@ -361,7 +363,7 @@ async function movimentar(env, c) {
 }
 async function listarMovimentos(env, q) {
   const r = await env.DB.prepare(`SELECT m.*, p.codigo, p.nome FROM movimentos m JOIN produtos p ON p.id = m.produto_id
-    WHERE m.data BETWEEN ? AND ? ORDER BY m.data DESC, m.id DESC`)
+    WHERE m.id > ${env.corte.mov} AND m.data BETWEEN ? AND ? ORDER BY m.data DESC, m.id DESC`)
     .bind(dataValida(q.get('de')), dataValida(q.get('ate'))).all();
   return { movimentos: r.results };
 }
@@ -469,7 +471,7 @@ async function cancelarVenda(env, id, c) {
 }
 // vendedor: quando informado, só os pedidos dessa pessoa e sem nenhum custo
 async function buscarVendas(env, filtro, params, vendedor) {
-  const onde = `${filtro} AND (? IS NULL OR v.vendedor = ?)`, b = [...params, vendedor, vendedor];
+  const onde = `v.id > ${env.corte.venda} AND ${filtro} AND (? IS NULL OR v.vendedor = ?)`, b = [...params, vendedor, vendedor];
   const [v, i] = await env.DB.batch([
     env.DB.prepare(`SELECT v.* FROM vendas v WHERE ${onde} ORDER BY v.data DESC, v.id DESC`).bind(...b),
     env.DB.prepare(`SELECT i.* FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE ${onde} ORDER BY i.id`).bind(...b),
@@ -556,7 +558,7 @@ async function criarSolicitacao(env, c) {
 }
 // id: uma só; sem id: as últimas 200 e todas as que ainda estão em aberto
 async function listarSolicitacoes(env, vendedor = null, id = null) {
-  const onde = `(? IS NULL OR s.id = ?) AND (? IS NULL OR s.vendedor = ?) AND (s.status IN ('nova', 'respondida') OR s.id = ? OR s.id > (SELECT COALESCE(MAX(id), 0) - 200 FROM solicitacoes))`;
+  const onde = `s.id > ${env.corte.sol} AND (? IS NULL OR s.id = ?) AND (? IS NULL OR s.vendedor = ?) AND (s.status IN ('nova', 'respondida') OR s.id = ? OR s.id > (SELECT COALESCE(MAX(id), 0) - 200 FROM solicitacoes))`;
   const b = [id, id, vendedor, vendedor, id];
   const [s, i, f] = await env.DB.batch([
     env.DB.prepare(`SELECT s.* FROM solicitacoes s WHERE ${onde} ORDER BY s.id DESC`).bind(...b),
@@ -668,7 +670,7 @@ async function criarOrcamento(env, c) {
   return { ok: true, id: (await env.DB.prepare('SELECT id FROM orcamentos WHERE chave = ?').bind(chave).first()).id };
 }
 async function listarOrcamentos(env) {
-  const r = await env.DB.prepare('SELECT * FROM orcamentos ORDER BY id DESC LIMIT 500').all();
+  const r = await env.DB.prepare('SELECT * FROM orcamentos WHERE id > ? ORDER BY id DESC LIMIT 500').bind(env.corte.orc).all();
   return { orcamentos: r.results.map(({ chave, dados, ...o }) => ({ ...o, dados: JSON.parse(dados) })) };
 }
 async function mudarOrcamento(env, id, c) {
@@ -677,9 +679,86 @@ async function mudarOrcamento(env, id, c) {
   return { ok: true };
 }
 
+// ---------- pedidos de teste ----------
+// Apaga de vez um pedido já cancelado e desfaz qualquer efeito que ele tenha deixado no estoque.
+async function apagarVenda(env, id) {
+  const v = await env.DB.prepare('SELECT status FROM vendas WHERE id = ?').bind(id).first();
+  if (!v) throw new Erro(404, 'Pedido não encontrado.');
+  if (v.status !== 'cancelada') throw new Erro(409, 'Cancele o pedido antes de apagar.');
+  try {
+    await env.DB.batch([
+      env.DB.prepare('UPDATE produtos SET estoque = estoque - (SELECT SUM(qtd) FROM movimentos WHERE venda_id = ? AND produto_id = produtos.id) WHERE id IN (SELECT produto_id FROM movimentos WHERE venda_id = ?)').bind(id, id),
+      env.DB.prepare('DELETE FROM movimentos WHERE venda_id = ?').bind(id),
+      env.DB.prepare('DELETE FROM venda_itens WHERE venda_id = ?').bind(id),
+      env.DB.prepare("UPDATE solicitacoes SET status = 'encerrada', motivo = 'O pedido era teste e foi apagado', venda_id = NULL WHERE venda_id = ?").bind(id),
+      env.DB.prepare('DELETE FROM vendas WHERE id = ?').bind(id),
+    ]);
+  } catch (e) {
+    if (falhou(e, 'CHECK')) throw new Erro(409, 'As peças que este pedido deixou no estoque já foram usadas. Não dá para apagar.');
+    throw e;
+  }
+  return { ok: true };
+}
+async function apagarSolicitacao(env, id) {
+  const s = await env.DB.prepare('SELECT status FROM solicitacoes WHERE id = ?').bind(id).first();
+  if (!s) throw new Erro(404, 'Solicitação não encontrada.');
+  if (s.status !== 'encerrada') throw new Erro(409, 'Encerre a solicitação antes de apagar.');
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM solicitacao_fotos WHERE item_id IN (SELECT id FROM solicitacao_itens WHERE solicitacao_id = ?)').bind(id),
+    env.DB.prepare('DELETE FROM solicitacao_itens WHERE solicitacao_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM solicitacoes WHERE id = ?').bind(id),
+  ]);
+  return { ok: true };
+}
+/* Modo de teste: enquanto ligado, só se mexe no que foi criado nele (id maior que o corte).
+   Ao encerrar, tudo isso é apagado e o estoque volta ao que era. */
+async function lerCorte(env) {
+  const m = await env.DB.prepare('SELECT * FROM modo_teste WHERE id = 1').first();
+  return m ? { ligado: true, desde: m.desde, mov: Number(m.mov), venda: Number(m.venda), sol: Number(m.sol), orc: Number(m.orc) } : { ligado: false, mov: 0, venda: 0, sol: 0, orc: 0 };
+}
+async function ligarTeste(env) {
+  const max = (t) => `(SELECT COALESCE(MAX(id), 0) FROM ${t})`;
+  await env.DB.prepare(`INSERT INTO modo_teste (id, desde, mov, venda, sol, orc) SELECT 1, ?, ${max('movimentos')}, ${max('vendas')}, ${max('solicitacoes')}, ${max('orcamentos')} WHERE NOT EXISTS (SELECT 1 FROM modo_teste)`).bind(agora()).run();
+  return { ok: true };
+}
+async function resumoTeste(env) {
+  const c = env.corte, n = async (t, k) => (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE id > ?`).bind(k).first()).n;
+  if (!c.ligado) return { ligado: false };
+  const { results } = await env.DB.prepare('SELECT id, cliente, vendedor, total_cent FROM vendas WHERE id > ? ORDER BY id').bind(c.venda).all();
+  return { ligado: true, desde: c.desde, vendas: results, movimentos: await n('movimentos', c.mov), solicitacoes: await n('solicitacoes', c.sol), orcamentos: await n('orcamentos', c.orc) };
+}
+async function encerrarTeste(env) {
+  const c = (k) => `(SELECT ${k} FROM modo_teste WHERE id = 1)`; // sem a linha dá NULL, e nada é apagado
+  const novas = `SELECT id FROM solicitacao_itens WHERE solicitacao_id > ${c('sol')}`;
+  await env.DB.batch([
+    `UPDATE produtos SET estoque = estoque - (SELECT SUM(qtd) FROM movimentos WHERE produto_id = produtos.id AND id > ${c('mov')}) WHERE id IN (SELECT produto_id FROM movimentos WHERE id > ${c('mov')})`,
+    `DELETE FROM movimentos WHERE id > ${c('mov')}`,
+    `DELETE FROM venda_itens WHERE venda_id > ${c('venda')}`,
+    `DELETE FROM vendas WHERE id > ${c('venda')}`,
+    `DELETE FROM solicitacao_fotos WHERE item_id IN (${novas})`,
+    `DELETE FROM solicitacao_itens WHERE solicitacao_id > ${c('sol')}`,
+    `DELETE FROM solicitacoes WHERE id > ${c('sol')}`,
+    `DELETE FROM orcamentos WHERE id > ${c('orc')}`,
+    'DELETE FROM modo_teste',
+  ].map((s) => env.DB.prepare(s)));
+  return { ok: true };
+}
+function conferirModo(req, rota, corte) {
+  if (req.method === 'GET' || rota.startsWith('POST /teste/')) return;
+  // a tela precisa saber em que modo está, para ninguém perder uma venda de verdade
+  if ((req.headers.get('X-Modo') === 'teste') !== corte.ligado) {
+    throw new Erro(409, corte.ligado ? 'O modo de teste foi ligado. Confira o aviso no alto da tela antes de continuar.' : 'O modo de teste foi encerrado. A partir de agora, o que você gravar vale. Confira e tente de novo.');
+  }
+  if (!corte.ligado) return;
+  const m = /^\w+ \/(vendas|solicitacoes|orcamentos)\/(\d+)/.exec(rota);
+  if (/^\w+ \/(produtos|config)/.test(rota)) throw new Erro(409, 'Encerre o modo de teste para mexer no cadastro de produtos ou nos parâmetros.');
+  if (m && +m[2] <= corte[{ vendas: 'venda', solicitacoes: 'sol', orcamentos: 'orc' }[m[1]]]) throw new Erro(409, 'Este registro é de verdade. Encerre o modo de teste para mexer nele.');
+}
+
 // ---------- rotas ----------
 let tabelasProntas = false;
-async function rotear(req, env) {
+async function rotear(req, ambiente) {
+  let env = ambiente;
   const url = new URL(req.url);
   const rota = req.method + ' ' + url.pathname.replace(/\/+$/, '');
   if (rota === 'GET ') return { servico: 'Coisas 3D Gestão', ok: true };
@@ -695,6 +774,8 @@ async function rotear(req, env) {
   }
   if (rota === 'POST /entrar') return entrar(req, env, corpo);
   const quem = await exigirLogin(req, env);
+  env = { DB: env.DB, APP_SENHA: env.APP_SENHA, corte: await lerCorte(env) };
+  conferirModo(req, rota, env.corte);
   let m;
   if (rota === 'GET /minis') return listarMinis(env);
   if ((m = /^GET \/produtos\/(\d+)\/imagem$/.exec(rota))) return verImagem(env, +m[1]);
@@ -713,6 +794,11 @@ async function rotear(req, env) {
     if (rota === 'POST /vendas') return criarVenda(env, { ...corpo, vendedor: quem.vendedor, desconto_cent: 0 }, false);
     throw new Erro(403, 'Esta área é só para a gestão.');
   }
+  if (rota === 'GET /teste') return resumoTeste(env);
+  if (rota === 'POST /teste/ligar') return ligarTeste(env);
+  if (rota === 'POST /teste/encerrar') return encerrarTeste(env);
+  if ((m = /^POST \/vendas\/(\d+)\/apagar$/.exec(rota))) return apagarVenda(env, +m[1]);
+  if ((m = /^POST \/solicitacoes\/(\d+)\/apagar$/.exec(rota))) return apagarSolicitacao(env, +m[1]);
   if (rota === 'GET /acessos') return listarAcessos(env);
   if (rota === 'POST /acessos') return criarAcesso(env, corpo);
   if (rota === 'POST /acessos/cancelar') return cancelarAcesso(env, corpo);
