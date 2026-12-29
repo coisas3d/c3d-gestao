@@ -7,7 +7,7 @@
   As tabelas são criadas sozinhas no primeiro acesso.
 */
 const VENDEDORES = ['Jellison', 'Jordania', 'Teresinha'];
-const COM_LINK = ['Teresinha']; // entram por link pessoal, sem senha, só em Vender e Estoque
+const COM_LINK = ['Teresinha']; // entram por link pessoal, sem senha: Vender, as próprias Vendas e Estoque
 const PAGAMENTOS = ['Dinheiro', 'Pix', 'Cartão'];
 const DIAS_DE_LOGIN = 30;
 const MAX_ERROS_SENHA = 10; // por IP, a cada 15 minutos
@@ -430,14 +430,17 @@ async function cancelarVenda(env, id, c) {
   ]);
   return { ok: true };
 }
-async function listarVendas(env, q) {
+// vendedor: quando informado, só os pedidos dessa pessoa e sem nenhum custo
+async function listarVendas(env, q, vendedor = null) {
   const de = dataValida(q.get('de')), ate = dataValida(q.get('ate'));
+  const filtro = 'v.data BETWEEN ? AND ? AND (? IS NULL OR v.vendedor = ?)';
   const [v, i] = await env.DB.batch([
-    env.DB.prepare('SELECT * FROM vendas WHERE data BETWEEN ? AND ? ORDER BY data DESC, id DESC').bind(de, ate),
-    env.DB.prepare('SELECT i.* FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE v.data BETWEEN ? AND ? ORDER BY i.id').bind(de, ate),
+    env.DB.prepare(`SELECT v.* FROM vendas v WHERE ${filtro} ORDER BY v.data DESC, v.id DESC`).bind(de, ate, vendedor, vendedor),
+    env.DB.prepare(`SELECT i.* FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE ${filtro} ORDER BY i.id`).bind(de, ate, vendedor, vendedor),
   ]);
-  const porVenda = new Map(v.results.map((x) => { delete x.chave; x.itens = []; return [x.id, x]; }));
-  for (const x of i.results) porVenda.get(x.venda_id)?.itens.push(x);
+  const limpar = (x) => { delete x.chave; if (vendedor) delete x.custo_cent; return x; };
+  const porVenda = new Map(v.results.map((x) => [x.id, Object.assign(limpar(x), { itens: [] })]));
+  for (const x of i.results) porVenda.get(x.venda_id)?.itens.push(limpar(x));
   return { vendas: v.results };
 }
 
@@ -508,6 +511,7 @@ async function rotear(req, env) {
   if ((m = /^GET \/produtos\/(\d+)\/imagem$/.exec(rota))) return verImagem(env, +m[1]);
   if (!quem.gestor) {
     if (rota === 'GET /inicio') return inicioVendedor(env, quem.vendedor);
+    if (rota === 'GET /vendas') return listarVendas(env, url.searchParams, quem.vendedor);
     if (rota === 'POST /vendas') return criarVenda(env, { ...corpo, vendedor: quem.vendedor, desconto_cent: 0 }, false);
     throw new Erro(403, 'Esta área é só para a gestão.');
   }

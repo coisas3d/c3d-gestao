@@ -34,7 +34,7 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 ## Acessos
 
 - **Jellison e Jordania** entram com a senha (`APP_SENHA`) e veem tudo.
-- **Teresinha** entra por um link pessoal, sem senha, e só vê Vender e a consulta de estoque. O link é criado, trocado ou cancelado em **Conta**.
+- **Teresinha** entra por um link pessoal, sem senha, e só vê Vender, as próprias vendas (sem custo nem lucro) e a consulta de estoque. O link é criado, trocado ou cancelado em **Conta**.
 
 Trocar a `APP_SENHA` desconecta os aparelhos da gestão. O link da Teresinha continua valendo.
 Para mudar vendedores ou formas de pagamento, edite as listas do começo de `servidor/worker.js` e publique o Worker de novo.

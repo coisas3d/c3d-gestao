@@ -94,7 +94,7 @@ function linkInvalido() {
 $('#conta').onclick = async () => {
   let lista;
   try { lista = (await api('GET', '/acessos')).acessos; } catch (e) { avisar(e.message); return; }
-  const f = janela(`<h2>Acessos</h2>${lista.map((x) => `<div class="pilha"><div><b>${esc(x.vendedor)}</b><br><span class="fraco pequeno">${x.criado_em ? `Link criado em ${new Date(x.criado_em).toLocaleDateString('pt-BR')}` : 'Ainda sem link'}. Só vende e consulta o estoque.</span></div>
+  const f = janela(`<h2>Acessos</h2>${lista.map((x) => `<div class="pilha"><div><b>${esc(x.vendedor)}</b><br><span class="fraco pequeno">${x.criado_em ? `Link criado em ${new Date(x.criado_em).toLocaleDateString('pt-BR')}` : 'Ainda sem link'}. Vende, vê as próprias vendas e consulta o estoque.</span></div>
     <div class="acoes" style="justify-content:flex-start"><button type="button" data-criar="${esc(x.vendedor)}">${x.criado_em ? 'Trocar o link' : 'Criar link'}</button>${x.criado_em ? `<button type="button" class="perigo" data-cancelar="${esc(x.vendedor)}">Cancelar acesso</button>` : ''}</div></div>`).join('')}
     <p class="fraco pequeno" style="margin:0">Quem tem o link entra sem senha. Trocar ou cancelar bloqueia o link anterior.</p>
     <p class="erro" role="alert"></p><div class="acoes"><button type="button" id="sair">Sair deste aparelho</button><button type="button" data-fechar>Fechar</button></div>`, async () => {});
@@ -136,9 +136,9 @@ let telaLink = 'vender';
 const TELAS = { vender: telaVender, orcar: () => telaOrcar(), vendas: telaVendas, estoque: telaEstoque, movimentos: telaMovimentos };
 if (porLink) {
   // a navegação não mexe no endereço, que guarda o código do link
-  for (const k of ['orcar', 'vendas', 'estoque', 'movimentos']) delete TELAS[k];
+  for (const k of ['orcar', 'estoque', 'movimentos']) delete TELAS[k];
   TELAS.consulta = telaConsulta;
-  $('nav').innerHTML = '<a href="#vender">Vender</a><a href="#consulta">Estoque</a>';
+  $('nav').innerHTML = '<a href="#vender">Vender</a><a href="#vendas">Vendas</a><a href="#consulta">Estoque</a>';
   $('#conta').hidden = true;
   $('nav').onclick = (ev) => { const l = ev.target.closest('a'); if (l) { ev.preventDefault(); telaLink = l.hash.slice(1); navegar(); } };
 }
@@ -363,21 +363,23 @@ const tabela = (cab, linhas, vazio) => (linhas.length ? `<div class="rolar"><tab
 // ---------- relatório de vendas ----------
 let vendas = [];
 function telaVendas() {
-  $('#tela').innerHTML = `<div class="topo"><h1>Relatório de vendas</h1>${botoesRelatorio}</div>
+  $('#tela').innerHTML = `<div class="topo"><h1>${E.vendedor ? 'Minhas vendas' : 'Relatório de vendas'}</h1>${botoesRelatorio}</div>
   <form id="filtros" class="cartao grade nao-imprimir">${camposPeriodo()}
-    <label>Vendedor <select name="vendedor">${opcoes(E.vendedores.map((v) => [v, v]), 'Todos')}</select></label>
+    <label ${E.vendedor ? 'hidden' : ''}>Vendedor <select name="vendedor">${opcoes(E.vendedores.map((v) => [v, v]), 'Todos')}</select></label>
     <label>Produto <select name="produto">${produtosOpc()}</select></label>
     <label>Pagamento <select name="pagamento">${opcoes([...E.pagamentos, 'Bonificação'].map((v) => [v, v]), 'Todos')}</select></label>
     <label>Cliente <input name="cliente" type="search" placeholder="Parte do nome"></label>
-    <label>Bonificação <select name="bonus"><option value="">Mostrar tudo</option><option value="1">Só bonificações</option><option value="0">Sem bonificações</option></select></label>
+    <label ${E.vendedor ? 'hidden' : ''}>Bonificação <select name="bonus"><option value="">Mostrar tudo</option><option value="1">Só bonificações</option><option value="0">Sem bonificações</option></select></label>
     <label>Situação <select name="status"><option value="ok">Confirmadas</option><option value="cancelada">Canceladas</option><option value="">Todas</option></select></label>
+    ${E.vendedor ? '<button type="button" id="mais">Mais filtros</button>' : ''}
   </form><div id="res"><p class="vazio">Carregando...</p></div>`;
   $('#imprimir').onclick = () => print();
   $('#csv').onclick = () => baixarCSV(`vendas_${periodo.de}_a_${periodo.ate}.csv`, [
-    ['Pedido', 'Data', 'Vendedor', 'Cliente', 'Pagamento', 'Situação', 'Código', 'Produto', 'Quantidade', 'Preço unitário', 'Desconto', 'Total líquido', 'Custo', 'Lucro', 'Bonificação', 'Preço normal', 'Motivo da bonificação'],
+    ['Pedido', 'Data', 'Vendedor', 'Cliente', 'Pagamento', 'Situação', 'Código', 'Produto', 'Quantidade', 'Preço unitário', 'Desconto', 'Total líquido', ...(E.vendedor ? [] : ['Custo', 'Lucro']), 'Bonificação', 'Preço normal', 'Motivo da bonificação'],
     ...linhasFiltradas().map(({ v, i, liq }) => [v.id, dataBR(v.data), v.vendedor, v.cliente, v.pagamento, v.status === 'ok' ? 'Confirmada' : 'Cancelada', i.codigo, i.nome, i.qtd,
-      decimal(i.venda_cent), decimal(i.venda_cent * i.qtd - liq), decimal(liq), decimal(i.custo_cent * i.qtd), decimal(liq - i.custo_cent * i.qtd), i.bonificado ? 'Sim' : 'Não', decimal(cheio(i)), i.bonificado ? v.motivo_bonificacao : ''])]);
+      decimal(i.venda_cent), decimal(i.venda_cent * i.qtd - liq), decimal(liq), ...(E.vendedor ? [] : [decimal(i.custo_cent * i.qtd), decimal(liq - i.custo_cent * i.qtd)]), i.bonificado ? 'Sim' : 'Não', decimal(cheio(i)), i.bonificado ? v.motivo_bonificacao : ''])]);
   $('#tela').onclick = (ev) => { const b = ev.target.closest('[data-venda]'); if (b) verVenda(vendas.find((v) => v.id === +b.dataset.venda)); };
+  if (E.vendedor) $('#mais').onclick = (ev) => { ev.target.textContent = $('#filtros').classList.toggle('tudo') ? 'Menos filtros' : 'Mais filtros'; };
   ligarFiltros($('#filtros'), async () => { vendas = (await api('GET', `/vendas?de=${periodo.de}&ate=${periodo.ate}`)).vendas; }, mostrarVendas);
 }
 const cheio = (i) => i.tabela_cent ?? i.venda_cent;
@@ -411,17 +413,20 @@ function mostrarVendas() {
   const L = f.status.value ? todas : todas.filter((l) => l.v.status === 'ok'); // canceladas aparecem na lista, mas não somam
   const B = L.filter((l) => l.i.bonificado), pagos = new Set(L.filter((l) => !l.i.bonificado).map((l) => l.v.id));
   const fat = soma(L, (l) => l.liq), custo = soma(L, (l) => l.i.custo_cent * l.i.qtd);
-  const grupo = (tit, col, g) => `<section class="cartao"><h2>${tit}</h2>${tabela([col, '#Itens', '#Vendido', '#Lucro'], g.map((x) => `<tr><td>${esc(x.nome)}<div class="barra" style="width:${g[0].liq > 0 ? 100 * x.liq / g[0].liq : 0}%"></div></td><td class="n">${x.qtd}</td><td class="n">${reais(x.liq)}</td><td class="n">${reais(x.liq - x.custo)}</td></tr>`), 'Sem dados.')}</section>`;
+  const grupo = (tit, col, g) => `<section class="cartao"><h2>${tit}</h2>${tabela([col, '#Itens', '#Vendido', ...(E.vendedor ? [] : ['#Lucro'])], g.map((x) => `<tr><td>${esc(x.nome)}<div class="barra" style="width:${g[0].liq > 0 ? 100 * x.liq / g[0].liq : 0}%"></div></td><td class="n">${x.qtd}</td><td class="n">${reais(x.liq)}</td>${E.vendedor ? '' : `<td class="n">${reais(x.liq - x.custo)}</td>`}</tr>`), 'Sem dados.')}</section>`;
   const texto = (n) => f[n].selectedOptions[0].textContent;
+  // no acesso por link, a lista é mais curta e vem antes dos gráficos
+  const dela = () => `<section class="cartao" style="margin:1rem 0"><h2>Pedidos</h2>${tabela(['Pedido', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${v.status === 'ok' ? '' : 'cancelada'}"><td><b>${esc(v.cliente)}</b><br><span class="fraco pequeno">Nº ${v.id} · ${dataBR(v.data)}</span></td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda neste período.')}</section>`;
+  const pedidos = `<section class="cartao"><h2>Pedidos</h2>${tabela(['Nº', 'Data', 'Cliente', ...(E.vendedor ? [] : ['Vendedor']), 'Pagamento', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${v.status === 'ok' ? '' : 'cancelada'}"><td>${v.id}</td><td>${dataBR(v.data)}</td><td>${esc(v.cliente)}</td>${E.vendedor ? '' : `<td>${esc(v.vendedor)}</td>`}<td>${esc(v.pagamento)}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda com estes filtros.')}</section>`;
   $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}. Vendedor: ${esc(texto('vendedor'))}. Produto: ${esc(texto('produto'))}. Pagamento: ${esc(texto('pagamento'))}. Cliente: ${esc(f.cliente.value || 'Todos')}. Bonificação: ${esc(texto('bonus'))}. Situação: ${esc(texto('status'))}.</p>` +
-    (L.length ? kpi([['Total vendido', reais(fat)], ['Lucro', reais(fat - custo)], ['Margem de lucro', pct((fat - custo) / fat)], ['Pedidos', new Set(L.map((l) => l.v.id)).size], ['Valor médio por pedido', reais(pagos.size ? Math.round(fat / pagos.size) : 0)], ['Itens vendidos', soma(L, (l) => (l.i.bonificado ? 0 : l.i.qtd))],
-      ...(B.length ? [['Itens bonificados', soma(B, (l) => l.i.qtd)], ['Custo das bonificações', reais(soma(B, (l) => l.i.custo_cent * l.i.qtd))]] : [])]) +
-    `<section class="cartao">${grafico(L)}</section><div class="duas">
-     ${grupo('Por produto', 'Produto', agrupar(L, (l) => l.i.produto_id, (l) => l.i.nome))}${grupo('Por vendedor', 'Vendedor', agrupar(L, (l) => l.v.vendedor, (l) => l.v.vendedor))}
+    (L.length ? kpi([['Total vendido', reais(fat)], ...(E.vendedor ? [] : [['Lucro', reais(fat - custo)], ['Margem de lucro', pct((fat - custo) / fat)]]), ['Pedidos', new Set(L.map((l) => l.v.id)).size], ['Valor médio por pedido', reais(pagos.size ? Math.round(fat / pagos.size) : 0)], ['Itens vendidos', soma(L, (l) => (l.i.bonificado ? 0 : l.i.qtd))],
+      ...(B.length ? [['Itens bonificados', soma(B, (l) => l.i.qtd)], ...(E.vendedor ? [] : [['Custo das bonificações', reais(soma(B, (l) => l.i.custo_cent * l.i.qtd))]])] : [])]) +
+    (E.vendedor ? dela() : '') + `<section class="cartao">${grafico(L)}</section><div class="duas">
+     ${grupo('Por produto', 'Produto', agrupar(L, (l) => l.i.produto_id, (l) => l.i.nome))}${E.vendedor ? '' : grupo('Por vendedor', 'Vendedor', agrupar(L, (l) => l.v.vendedor, (l) => l.v.vendedor))}
      ${grupo('Por forma de pagamento', 'Pagamento', agrupar(L, (l) => l.v.pagamento, (l) => l.v.pagamento))}${grupo('Clientes que mais compraram', 'Cliente', agrupar(L, (l) => semAcento(l.v.cliente), (l) => l.v.cliente).slice(0, 10))}</div>` : '') +
-    (B.length ? `<section class="cartao" style="margin-bottom:1rem"><h2>Bonificações</h2><p class="fraco pequeno" style="margin:-.4rem 0 .6rem">O custo delas já está descontado do lucro. Pelo preço normal, valeriam ${reais(soma(B, (l) => cheio(l.i) * l.i.qtd))}.</p>
+    (B.length && !E.vendedor ? `<section class="cartao" style="margin-bottom:1rem"><h2>Bonificações</h2><p class="fraco pequeno" style="margin:-.4rem 0 .6rem">O custo delas já está descontado do lucro. Pelo preço normal, valeriam ${reais(soma(B, (l) => cheio(l.i) * l.i.qtd))}.</p>
       ${tabela(['Data', 'Pedido', 'Quem recebeu', 'Produto', '#Qtd.', '#Custo', '#Preço normal', 'Motivo', 'Vendedor'], B.map(({ v, i }) => `<tr><td>${dataBR(v.data)}</td><td>${v.id}</td><td>${esc(v.cliente)}</td><td>${esc(i.nome)}</td><td class="n">${i.qtd}</td><td class="n">${reais(i.custo_cent * i.qtd)}</td><td class="n">${reais(cheio(i) * i.qtd)}</td><td>${esc(v.motivo_bonificacao)}</td><td>${esc(v.vendedor)}</td></tr>`), '')}</section>` : '') +
-    `<section class="cartao"><h2>Pedidos</h2>${tabela(['Nº', 'Data', 'Cliente', 'Vendedor', 'Pagamento', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${v.status === 'ok' ? '' : 'cancelada'}"><td>${v.id}</td><td>${dataBR(v.data)}</td><td>${esc(v.cliente)}</td><td>${esc(v.vendedor)}</td><td>${esc(v.pagamento)}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda com estes filtros.')}</section>`;
+    (!E.vendedor ? pedidos : L.length ? '' : dela());
 }
 function grafico(L) {
   const d0 = new Date(periodo.de + 'T12:00'), d1 = new Date(periodo.ate + 'T12:00');
@@ -436,21 +441,21 @@ function grafico(L) {
     <div class="eixo"><span>${r(dados[0][0])}</span>${dados.length > 1 ? `<span>${r(dados.at(-1)[0])}</span>` : ''}</div>`;
 }
 function verVenda(v) {
-  const ok = v.status === 'ok';
+  const ok = v.status === 'ok', podeCancelar = ok && !E.vendedor; // cancelar é só da gestão
   const f = janela(`<h2>Pedido nº ${v.id}${ok ? '' : ' (cancelado)'}</h2>
     <dl><dt>Data</dt><dd>${dataBR(v.data)}</dd><dt>Cliente</dt><dd>${esc(v.cliente)}</dd><dt>Vendedor</dt><dd>${esc(v.vendedor)}</dd><dt>Pagamento</dt><dd>${esc(v.pagamento)}</dd>
     ${v.motivo_bonificacao ? `<dt>Motivo da bonificação</dt><dd>${esc(v.motivo_bonificacao)}</dd>` : ''}${ok ? '' : `<dt>Cancelado porque</dt><dd>${esc(v.motivo_cancelamento)}</dd>`}</dl>
     <table><tbody>${v.itens.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}</td>${i.bonificado ? '<td class="n baixo">Bonificação</td>' : `<td class="n">${reais(i.venda_cent * i.qtd)}</td>`}</tr>`).join('')}${v.desconto_cent ? `<tr><td>Desconto</td><td class="n">− ${reais(v.desconto_cent)}</td></tr>` : ''}</tbody></table>
     <div class="total"><span>Total</span><strong class="num">${reais(v.total_cent)}</strong></div>
-    ${ok ? '<label class="motivo" hidden>Motivo do cancelamento <input name="motivo" maxlength="200"></label>' : ''}
-    <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${ok ? '<button class="perigo">Cancelar pedido</button>' : ''}</div>`, async (f) => {
+    ${podeCancelar ? '<label class="motivo" hidden>Motivo do cancelamento <input name="motivo" maxlength="200"></label>' : ''}
+    <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${podeCancelar ? '<button class="perigo">Cancelar pedido</button>' : ''}</div>`, async (f) => {
     const l = $('.motivo', f);
     if (l.hidden) { l.hidden = false; $('.perigo', f).textContent = 'Confirmar cancelamento'; setTimeout(() => f.motivo.focus()); throw new Error('Os itens voltam para o estoque.'); }
     if (!f.motivo.value.trim()) throw new Error('Informe o motivo.');
     await api('POST', `/vendas/${v.id}/cancelar`, { motivo: f.motivo.value, data: hoje() });
     avisar(`Pedido nº ${v.id} cancelado. Itens devolvidos ao estoque.`); navegar();
   });
-  if (!ok) f.onsubmit = (ev) => { ev.preventDefault(); $('#dlg').close(); };
+  if (!podeCancelar) f.onsubmit = (ev) => { ev.preventDefault(); $('#dlg').close(); };
 }
 
 // ---------- estoque ----------
