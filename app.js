@@ -1,0 +1,454 @@
+'use strict';
+const API = String(window.C3D_API || '').replace(/\/+$/, '');
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const reais = (c) => (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const decimal = (c) => (c / 100).toFixed(2).replace('.', ',');
+const pct = (x) => (isFinite(x) ? x : 0).toLocaleString('pt-BR', { style: 'percent', maximumFractionDigits: 1 });
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const hoje = () => iso(new Date());
+const dataBR = (s) => s.split('-').reverse().join('/');
+const semAcento = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const soma = (l, f) => l.reduce((a, x) => a + f(x), 0);
+
+const guarda = {
+  ler() { try { return localStorage.getItem('c3d-token') || ''; } catch { return ''; } },
+  por(t) { try { t ? localStorage.setItem('c3d-token', t) : localStorage.removeItem('c3d-token'); } catch { /* navegador sem armazenamento */ } },
+};
+let token = guarda.ler();
+let E = { produtos: [], clientes: [], vendedores: [], pagamentos: [] };
+let pedido = pedidoNovo();
+function pedidoNovo() { return { vendedor: '', cliente: '', data: hoje(), pagamento: '', desconto: '', itens: new Map(), chave: '' }; }
+
+// Lê "1.234,56", "12,5" ou "12.5" e devolve centavos (NaN se inválido)
+function centavos(v) {
+  let s = String(v ?? '').replace(/R\$|\s/g, '');
+  if (!s) return 0;
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+  return /^\d+(\.\d+)?$/.test(s) ? Math.round(Number(s) * 100) : NaN;
+}
+
+async function api(metodo, rota, corpo) {
+  let r;
+  try {
+    r = await fetch(API + rota, {
+      method: metodo,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      body: corpo ? JSON.stringify(corpo) : undefined,
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch { throw new Error('Sem conexão com o servidor. Confira a internet e tente de novo.'); }
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && rota !== '/entrar') { sair(); throw new Error('Entre de novo com a senha.'); }
+  if (!r.ok) throw new Error(d.erro || 'O servidor não respondeu como esperado.');
+  return d;
+}
+let relogio;
+function avisar(t) { $('#aviso').textContent = t; clearTimeout(relogio); relogio = setTimeout(() => { $('#aviso').textContent = ''; }, 5000); }
+async function recarregar() { E = await api('GET', '/inicio'); }
+
+// ---------- login e navegação ----------
+function sair() {
+  token = ''; guarda.por('');
+  if ($('#dlg').open) $('#dlg').close();
+  $('#app').hidden = true; $('#login').hidden = false; $('#tela').innerHTML = '';
+}
+$('#sair').onclick = sair;
+$('#f-login').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, b = $('button', f), erro = $('.erro', f);
+  erro.textContent = ''; b.disabled = true;
+  try {
+    token = (await api('POST', '/entrar', { senha: f.senha.value })).token;
+    guarda.por(token); f.reset(); await abrir();
+  } catch (e) { erro.textContent = e.message; }
+  b.disabled = false;
+};
+async function abrir() {
+  await recarregar();
+  $('#login').hidden = true; $('#app').hidden = false;
+  await navegar();
+}
+const TELAS = { vender: telaVender, vendas: telaVendas, estoque: telaEstoque, movimentos: telaMovimentos };
+let vez = 0;
+async function navegar() {
+  if (!token) return;
+  const nome = TELAS[location.hash.slice(1)] ? location.hash.slice(1) : 'vender';
+  $$('nav a').forEach((a) => (a.hash === '#' + nome ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  const minha = ++vez;
+  try {
+    await recarregar();
+    if (minha === vez) TELAS[nome]();
+  } catch (e) { if (minha === vez) $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
+}
+addEventListener('hashchange', navegar);
+
+// ---------- janela de diálogo ----------
+function janela(html, aoEnviar) {
+  const d = $('#dlg');
+  d.innerHTML = `<form method="dialog">${html}</form>`;
+  const f = $('form', d), erro = $('.erro', f);
+  $$('[data-fechar]', d).forEach((b) => { b.onclick = () => d.close(); });
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    if (f.dataset.ocupado) return;
+    f.dataset.ocupado = '1'; erro.textContent = '';
+    $$('button', f).forEach((b) => { b.disabled = true; });
+    try { await aoEnviar(f); d.close(); } catch (e) { erro.textContent = e.message; }
+    delete f.dataset.ocupado;
+    $$('button', f).forEach((b) => { b.disabled = false; });
+  };
+  // não deixa fechar com Esc no meio de uma gravação
+  d.oncancel = (ev) => { if (f.dataset.ocupado) ev.preventDefault(); };
+  d.showModal();
+  return f;
+}
+const acoes = (sim, nao = 'Voltar') => `<p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>${nao}</button><button class="principal">${sim}</button></div>`;
+const opcoesRadio = (nome, lista, atual) => `<div class="opcoes">${lista.map((v) => `<label><input type="radio" name="${nome}" value="${esc(v)}" ${v === atual ? 'checked' : ''}><span>${esc(v)}</span></label>`).join('')}</div>`;
+const classeSaldo = (p, s = p.estoque) => (s <= 0 ? 'zero' : s <= p.minimo ? 'baixo' : 'fraco');
+
+// ---------- vender ----------
+function telaVender() {
+  $('#tela').innerHTML = `
+  <div class="topo"><h1>Nova venda</h1></div>
+  <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+  <div class="venda">
+    <section class="cartao"><h2>Produtos em estoque</h2>
+      <input id="busca" type="search" placeholder="Buscar por código ou nome" aria-label="Buscar produto">
+      <ul class="lista" id="lista"></ul></section>
+    <form id="f-venda" class="cartao pilha" novalidate>
+      <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedores, pedido.vendedor)}</fieldset>
+      <label>Cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(pedido.cliente)}"></label>
+      <label>Data da venda <input type="date" name="data" value="${pedido.data}"></label>
+      <div><h2>Itens do pedido</h2><ul class="carrinho" id="carrinho"></ul></div>
+      <label>Desconto (R$) <input name="desconto" inputmode="decimal" placeholder="0,00" value="${esc(pedido.desconto)}"></label>
+      <fieldset><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, pedido.pagamento)}</fieldset>
+      <div class="total"><span>Total do pedido</span><strong class="num" id="total"></strong></div>
+      <p class="erro" role="alert"></p>
+      <button class="principal">Finalizar pedido</button>
+    </form>
+  </div>`;
+  const f = $('#f-venda');
+  f.oninput = (ev) => {
+    if (['vendedor', 'cliente', 'data', 'pagamento', 'desconto'].includes(ev.target.name)) pedido[ev.target.name] = ev.target.value;
+    if (ev.target.name === 'desconto') mostrarTotal();
+  };
+  f.onsubmit = (ev) => { ev.preventDefault(); conferirPedido(); };
+  $('#busca').oninput = listarParaVenda;
+  $('#lista').onclick = (ev) => {
+    const b = ev.target.closest('button'); if (!b) return;
+    mudarQtd(+b.dataset.id, (pedido.itens.get(+b.dataset.id) || 0) + 1);
+  };
+  $('#carrinho').onclick = (ev) => {
+    const b = ev.target.closest('button'); if (!b) return;
+    const id = +b.closest('li').dataset.id;
+    mudarQtd(id, pedido.itens.get(id) + +b.dataset.d);
+  };
+  $('#carrinho').onchange = (ev) => mudarQtd(+ev.target.closest('li').dataset.id, Math.floor(+ev.target.value) || 0);
+  // tira do pedido o que foi desativado ou ajusta o que ficou sem saldo
+  for (const [id, q] of pedido.itens) {
+    const p = E.produtos.find((x) => x.id === id && x.ativo);
+    if (!p || p.estoque < 1) pedido.itens.delete(id); else if (q > p.estoque) pedido.itens.set(id, p.estoque);
+  }
+  listarParaVenda(); mostrarCarrinho();
+}
+function mudarQtd(id, q) {
+  const p = E.produtos.find((x) => x.id === id);
+  if (q > p.estoque) { avisar(`${p.nome}: só há ${p.estoque} em estoque.`); q = p.estoque; }
+  if (q < 1) pedido.itens.delete(id); else pedido.itens.set(id, q);
+  listarParaVenda(); mostrarCarrinho();
+}
+function listarParaVenda() {
+  const t = semAcento($('#busca').value.trim());
+  const l = E.produtos.filter((p) => p.ativo && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t)));
+  $('#lista').innerHTML = l.map((p) => {
+    const s = p.estoque - (pedido.itens.get(p.id) || 0);
+    return `<li><button type="button" data-id="${p.id}" ${s < 1 || !p.venda_cent ? 'disabled' : ''}><b>${esc(p.nome)}</b><b class="num dir">${reais(p.venda_cent)}</b>
+      <span class="fraco pequeno">Cód. ${p.codigo}</span><span class="pequeno dir ${classeSaldo(p, s)}">${!p.venda_cent ? 'Falta o valor de venda' : s < 1 ? 'Sem saldo' : `Saldo: ${s}`}</span></button></li>`;
+  }).join('') || `<li class="vazio">${E.produtos.length ? 'Nenhum produto encontrado.' : 'Cadastre os produtos na tela Estoque.'}</li>`;
+}
+const itensPedido = () => [...pedido.itens].map(([id, q]) => ({ p: E.produtos.find((x) => x.id === id), q }));
+function totais() {
+  const sub = soma(itensPedido(), (i) => i.p.venda_cent * i.q), desc = centavos(pedido.desconto);
+  return { sub, desc, total: sub - (desc || 0) };
+}
+function mostrarTotal() { $('#total').textContent = reais(Math.max(0, totais().total)); }
+function mostrarCarrinho() {
+  $('#carrinho').innerHTML = itensPedido().map(({ p, q }) => `<li data-id="${p.id}"><span><b>${esc(p.nome)}</b><br><span class="fraco pequeno">${reais(p.venda_cent)} cada</span></span>
+    <b class="num dir">${reais(p.venda_cent * q)}</b>
+    <span class="qtd"><button type="button" data-d="-1" aria-label="Diminuir ${esc(p.nome)}">−</button><input type="number" min="0" max="${p.estoque}" value="${q}" aria-label="Quantidade de ${esc(p.nome)}"><button type="button" data-d="1" aria-label="Aumentar ${esc(p.nome)}">+</button></span>
+    <span class="fraco pequeno dir">de ${p.estoque}</span></li>`).join('') || '<li class="fraco">Toque em um produto da lista para adicionar.</li>';
+  mostrarTotal();
+}
+function conferirPedido() {
+  const erro = $('#f-venda .erro'), t = totais();
+  pedido.cliente = pedido.cliente.trim();
+  const falta = !pedido.vendedor ? 'Escolha o vendedor.' : !pedido.cliente ? 'Informe o nome do cliente.' : !pedido.data ? 'Informe a data da venda.'
+    : !pedido.itens.size ? 'Adicione pelo menos um produto.' : !pedido.pagamento ? 'Escolha a forma de pagamento.'
+      : isNaN(t.desc) ? 'Desconto inválido.' : t.total < 0 ? 'O desconto é maior que o pedido.' : '';
+  erro.textContent = falta;
+  if (falta) return;
+  // A mesma chave vale para reenvios do mesmo pedido: evita venda duplicada se a internet cair.
+  const corpo = { vendedor: pedido.vendedor, cliente: pedido.cliente, data: pedido.data, pagamento: pedido.pagamento, desconto_cent: t.desc, total_cent: t.total,
+    itens: itensPedido().map((i) => ({ produto_id: i.p.id, qtd: i.q })) };
+  const assinatura = JSON.stringify(corpo);
+  if (pedido.assinatura !== assinatura) { pedido.assinatura = assinatura; pedido.chave = crypto.randomUUID(); }
+  janela(`<h2>Confirmar este pedido?</h2>
+    <dl><dt>Vendedor</dt><dd>${esc(pedido.vendedor)}</dd><dt>Cliente</dt><dd>${esc(pedido.cliente)}</dd><dt>Data</dt><dd>${dataBR(pedido.data)}</dd><dt>Pagamento</dt><dd>${esc(pedido.pagamento)}</dd></dl>
+    <table><tbody>${itensPedido().map((i) => `<tr><td>${i.q} × ${esc(i.p.nome)}</td><td class="n">${reais(i.p.venda_cent * i.q)}</td></tr>`).join('')}
+    ${t.desc ? `<tr><td>Desconto</td><td class="n">− ${reais(t.desc)}</td></tr>` : ''}</tbody></table>
+    <div class="total"><span>Total</span><strong class="num">${reais(t.total)}</strong></div>
+    <p class="fraco pequeno" style="margin:0">Ao confirmar, os itens saem do estoque.</p>${acoes('Sim, confirmar')}`, async () => {
+    const r = await api('POST', '/vendas', { ...corpo, chave: pedido.chave });
+    const vendedor = pedido.vendedor;
+    pedido = pedidoNovo(); pedido.vendedor = vendedor;
+    avisar(`Pedido nº ${r.id} gravado: ${reais(r.total_cent)}.`);
+    navegar();
+  });
+}
+
+// ---------- filtros de período ----------
+const periodo = { de: iso(new Date(new Date().getFullYear(), new Date().getMonth(), 1)), ate: hoje(), atalho: 'mes' };
+function atalho(v) {
+  periodo.atalho = v;
+  const d = new Date(), a = d.getFullYear(), m = d.getMonth();
+  const p = { hoje: [d, d], semana: [new Date(a, m, d.getDate() - 6), d], mes: [new Date(a, m, 1), d], passado: [new Date(a, m - 1, 1), new Date(a, m, 0)], ano: [new Date(a, 0, 1), d] }[v];
+  if (p) { periodo.de = iso(p[0]); periodo.ate = iso(p[1]); }
+}
+const ATALHOS = [['', 'Personalizado'], ['hoje', 'Hoje'], ['semana', 'Últimos 7 dias'], ['mes', 'Este mês'], ['passado', 'Mês passado'], ['ano', 'Este ano']];
+const camposPeriodo = () => `<label>Período <select name="atalho">${ATALHOS.map(([v, n]) => `<option value="${v}" ${v === periodo.atalho ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+  <label>De <input type="date" name="de" value="${periodo.de}" required></label><label>Até <input type="date" name="ate" value="${periodo.ate}" required></label>`;
+const opcoes = (l, todos) => `<option value="">${todos}</option>` + l.map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join('');
+const produtosOpc = () => opcoes(E.produtos.map((p) => [p.id, `${p.codigo} - ${p.nome}`]), 'Todos');
+function ligarFiltros(f, buscar, mostrar) {
+  const recarga = async () => {
+    if (!periodo.de || !periodo.ate) return;
+    if (periodo.de > periodo.ate) { $('#res').innerHTML = '<p class="erro">A data inicial é maior que a final.</p>'; return; }
+    const alvo = $('#res'), pedidoDe = periodo.de + periodo.ate;
+    try { await buscar(); if (alvo.isConnected && pedidoDe === periodo.de + periodo.ate) mostrar(); } catch (e) { if (alvo.isConnected) alvo.innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
+  };
+  f.onsubmit = (ev) => ev.preventDefault();
+  f.oninput = (ev) => {
+    const n = ev.target.name;
+    if (n === 'atalho') { atalho(ev.target.value); f.de.value = periodo.de; f.ate.value = periodo.ate; recarga(); }
+    else if (n === 'de' || n === 'ate') { periodo[n] = ev.target.value; f.atalho.value = periodo.atalho = ''; recarga(); }
+    else mostrar();
+  };
+  return recarga();
+}
+
+// ---------- CSV (abre direto no Excel) ----------
+function baixarCSV(nome, linhas) {
+  const cel = (v) => {
+    let s = String(v ?? '');
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s) && !/^-?[\d.,]+$/.test(s)) s = "'" + s;
+    return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + linhas.map((l) => l.map(cel).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+  a.download = nome; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+const botoesRelatorio = '<button id="csv" class="nao-imprimir">Baixar para Excel</button><button id="imprimir" class="nao-imprimir">Imprimir ou PDF</button>';
+const kpi = (l) => `<div class="kpis">${l.map(([n, v]) => `<div><span>${n}</span><strong class="num">${v}</strong></div>`).join('')}</div>`;
+const tabela = (cab, linhas, vazio) => (linhas.length ? `<div class="rolar"><table><thead><tr>${cab.map((c) => `<th class="${c[0] === '#' ? 'n' : ''}">${c.replace('#', '')}</th>`).join('')}</tr></thead><tbody>${linhas.join('')}</tbody></table></div>` : `<p class="vazio">${vazio}</p>`);
+
+// ---------- relatório de vendas ----------
+let vendas = [];
+function telaVendas() {
+  $('#tela').innerHTML = `<div class="topo"><h1>Relatório de vendas</h1>${botoesRelatorio}</div>
+  <form id="filtros" class="cartao grade nao-imprimir">${camposPeriodo()}
+    <label>Vendedor <select name="vendedor">${opcoes(E.vendedores.map((v) => [v, v]), 'Todos')}</select></label>
+    <label>Produto <select name="produto">${produtosOpc()}</select></label>
+    <label>Pagamento <select name="pagamento">${opcoes(E.pagamentos.map((v) => [v, v]), 'Todos')}</select></label>
+    <label>Cliente <input name="cliente" type="search" placeholder="Parte do nome"></label>
+    <label>Situação <select name="status"><option value="ok">Confirmadas</option><option value="cancelada">Canceladas</option><option value="">Todas</option></select></label>
+  </form><div id="res"><p class="vazio">Carregando...</p></div>`;
+  $('#imprimir').onclick = () => print();
+  $('#csv').onclick = () => baixarCSV(`vendas_${periodo.de}_a_${periodo.ate}.csv`, [
+    ['Pedido', 'Data', 'Vendedor', 'Cliente', 'Pagamento', 'Situação', 'Código', 'Produto', 'Quantidade', 'Preço unitário', 'Desconto', 'Total líquido', 'Custo', 'Lucro'],
+    ...linhasFiltradas().map(({ v, i, liq }) => [v.id, dataBR(v.data), v.vendedor, v.cliente, v.pagamento, v.status === 'ok' ? 'Confirmada' : 'Cancelada', i.codigo, i.nome, i.qtd,
+      decimal(i.venda_cent), decimal(i.venda_cent * i.qtd - liq), decimal(liq), decimal(i.custo_cent * i.qtd), decimal(liq - i.custo_cent * i.qtd)])]);
+  $('#tela').onclick = (ev) => { const b = ev.target.closest('[data-venda]'); if (b) verVenda(vendas.find((v) => v.id === +b.dataset.venda)); };
+  ligarFiltros($('#filtros'), async () => { vendas = (await api('GET', `/vendas?de=${periodo.de}&ate=${periodo.ate}`)).vendas; }, mostrarVendas);
+}
+// Uma linha por item, com o desconto do pedido dividido proporcionalmente (sem perder centavos)
+function linhasDaVenda(v) {
+  let resto = v.desconto_cent;
+  return v.itens.map((i, n) => {
+    const bruto = i.venda_cent * i.qtd;
+    const d = n === v.itens.length - 1 ? resto : Math.min(resto, Math.round(v.subtotal_cent ? v.desconto_cent * bruto / v.subtotal_cent : 0));
+    resto -= d;
+    return { v, i, liq: bruto - d };
+  });
+}
+function linhasFiltradas() {
+  const f = $('#filtros'), cli = semAcento(f.cliente.value.trim());
+  return vendas.filter((v) => (!f.vendedor.value || v.vendedor === f.vendedor.value) && (!f.pagamento.value || v.pagamento === f.pagamento.value) &&
+    (!f.status.value || v.status === f.status.value) && (!cli || semAcento(v.cliente).includes(cli)))
+    .flatMap(linhasDaVenda).filter((l) => !f.produto.value || l.i.produto_id === +f.produto.value);
+}
+function agrupar(linhas, chave, nome) {
+  const g = new Map();
+  for (const l of linhas) {
+    const k = chave(l), x = g.get(k) || { nome: nome(l), ped: new Set(), qtd: 0, liq: 0, custo: 0 };
+    x.ped.add(l.v.id); x.qtd += l.i.qtd; x.liq += l.liq; x.custo += l.i.custo_cent * l.i.qtd; g.set(k, x);
+  }
+  return [...g.values()].sort((a, b) => b.liq - a.liq);
+}
+function mostrarVendas() {
+  const f = $('#filtros'), L = linhasFiltradas(), ped = new Set(L.map((l) => l.v.id));
+  const fat = soma(L, (l) => l.liq), custo = soma(L, (l) => l.i.custo_cent * l.i.qtd);
+  const grupo = (tit, col, g) => `<section class="cartao"><h2>${tit}</h2>${tabela([col, '#Itens', '#Vendido', '#Lucro'], g.map((x) => `<tr><td>${esc(x.nome)}<div class="barra" style="width:${g[0].liq > 0 ? 100 * x.liq / g[0].liq : 0}%"></div></td><td class="n">${x.qtd}</td><td class="n">${reais(x.liq)}</td><td class="n">${reais(x.liq - x.custo)}</td></tr>`), 'Sem dados.')}</section>`;
+  const texto = (n) => f[n].selectedOptions[0].textContent;
+  $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}. Vendedor: ${esc(texto('vendedor'))}. Produto: ${esc(texto('produto'))}. Pagamento: ${esc(texto('pagamento'))}. Cliente: ${esc(f.cliente.value || 'Todos')}. Situação: ${esc(texto('status'))}.</p>` +
+    (L.length ? kpi([['Total vendido', reais(fat)], ['Lucro', reais(fat - custo)], ['Margem de lucro', pct((fat - custo) / fat)], ['Pedidos', ped.size], ['Valor médio por pedido', reais(Math.round(fat / ped.size))], ['Itens vendidos', soma(L, (l) => l.i.qtd)]]) +
+    `<section class="cartao">${grafico(L)}</section><div class="duas">
+     ${grupo('Por produto', 'Produto', agrupar(L, (l) => l.i.produto_id, (l) => l.i.nome))}${grupo('Por vendedor', 'Vendedor', agrupar(L, (l) => l.v.vendedor, (l) => l.v.vendedor))}
+     ${grupo('Por forma de pagamento', 'Pagamento', agrupar(L, (l) => l.v.pagamento, (l) => l.v.pagamento))}${grupo('Clientes que mais compraram', 'Cliente', agrupar(L, (l) => semAcento(l.v.cliente), (l) => l.v.cliente).slice(0, 10))}</div>` : '') +
+    `<section class="cartao"><h2>Pedidos</h2>${tabela(['Nº', 'Data', 'Cliente', 'Vendedor', 'Pagamento', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${v.status === 'ok' ? '' : 'cancelada'}"><td>${v.id}</td><td>${dataBR(v.data)}</td><td>${esc(v.cliente)}</td><td>${esc(v.vendedor)}</td><td>${esc(v.pagamento)}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda com estes filtros.')}</section>`;
+}
+function grafico(L) {
+  const d0 = new Date(periodo.de + 'T12:00'), d1 = new Date(periodo.ate + 'T12:00');
+  const porMes = (d1 - d0) / 864e5 > 45, g = new Map();
+  for (const d = new Date(d0), fim = iso(d1); iso(d) <= fim && g.size < 400;) {
+    g.set(porMes ? iso(d).slice(0, 7) : iso(d), 0);
+    if (porMes) { d.setDate(1); d.setMonth(d.getMonth() + 1); } else d.setDate(d.getDate() + 1);
+  }
+  for (const l of L) { const k = porMes ? l.v.data.slice(0, 7) : l.v.data; g.set(k, (g.get(k) || 0) + l.liq); }
+  const dados = [...g], max = Math.max(...dados.map((x) => x[1]), 1), r = (k) => (porMes ? dataBR(k) : dataBR(k).slice(0, 5));
+  return `<h2>Vendido por ${porMes ? 'mês' : 'dia'} <span class="fraco pequeno">(maior: ${reais(max)})</span></h2><div class="colunas">${dados.map(([k, v]) => `<div class="col" tabindex="0" aria-label="${r(k)}: ${reais(v)}"><i style="height:${100 * v / max}%"></i><em>${r(k)}: ${reais(v)}</em></div>`).join('')}</div>
+    <div class="eixo"><span>${r(dados[0][0])}</span>${dados.length > 1 ? `<span>${r(dados.at(-1)[0])}</span>` : ''}</div>`;
+}
+function verVenda(v) {
+  const ok = v.status === 'ok';
+  const f = janela(`<h2>Pedido nº ${v.id}${ok ? '' : ' (cancelado)'}</h2>
+    <dl><dt>Data</dt><dd>${dataBR(v.data)}</dd><dt>Cliente</dt><dd>${esc(v.cliente)}</dd><dt>Vendedor</dt><dd>${esc(v.vendedor)}</dd><dt>Pagamento</dt><dd>${esc(v.pagamento)}</dd>
+    ${ok ? '' : `<dt>Cancelado porque</dt><dd>${esc(v.motivo_cancelamento)}</dd>`}</dl>
+    <table><tbody>${v.itens.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}</td><td class="n">${reais(i.venda_cent * i.qtd)}</td></tr>`).join('')}${v.desconto_cent ? `<tr><td>Desconto</td><td class="n">− ${reais(v.desconto_cent)}</td></tr>` : ''}</tbody></table>
+    <div class="total"><span>Total</span><strong class="num">${reais(v.total_cent)}</strong></div>
+    ${ok ? '<label class="motivo" hidden>Motivo do cancelamento <input name="motivo" maxlength="200"></label>' : ''}
+    <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${ok ? '<button class="perigo">Cancelar pedido</button>' : ''}</div>`, async (f) => {
+    const l = $('.motivo', f);
+    if (l.hidden) { l.hidden = false; $('.perigo', f).textContent = 'Confirmar cancelamento'; setTimeout(() => f.motivo.focus()); throw new Error('Os itens voltam para o estoque.'); }
+    if (!f.motivo.value.trim()) throw new Error('Informe o motivo.');
+    await api('POST', `/vendas/${v.id}/cancelar`, { motivo: f.motivo.value, data: hoje() });
+    avisar(`Pedido nº ${v.id} cancelado. Itens devolvidos ao estoque.`); navegar();
+  });
+  if (!ok) f.onsubmit = (ev) => { ev.preventDefault(); $('#dlg').close(); };
+}
+
+// ---------- estoque ----------
+function telaEstoque() {
+  $('#tela').innerHTML = `<div class="topo"><h1>Estoque</h1><button id="novo" class="principal nao-imprimir">Cadastrar produto</button><button id="mov" class="nao-imprimir">Entrada ou saída</button><button id="importar" class="nao-imprimir">Importar planilha</button>${botoesRelatorio}</div>
+  <form id="filtros" class="cartao grade nao-imprimir"><label>Buscar <input type="search" name="busca" placeholder="Código ou nome"></label>
+  <label>Mostrar <select name="ver"><option value="ativos">Produtos ativos</option><option value="baixo">Estoque baixo ou zerado</option><option value="inativos">Inativos</option></select></label></form><div id="res"></div>`;
+  $('#filtros').oninput = mostrarEstoque; $('#filtros').onsubmit = (ev) => ev.preventDefault();
+  $('#novo').onclick = () => editarProduto(); $('#mov').onclick = () => movimentar(); $('#importar').onclick = importar;
+  $('#imprimir').onclick = () => print();
+  $('#csv').onclick = () => baixarCSV(`estoque_${hoje()}.csv`, [['Código', 'Nome', 'Custo', 'Venda', 'Quantidade', 'Mínimo', 'Total em custo', 'Total em venda'],
+    ...estoqueFiltrado().map((p) => [p.codigo, p.nome, decimal(p.custo_cent), decimal(p.venda_cent), p.estoque, p.minimo, decimal(p.custo_cent * p.estoque), decimal(p.venda_cent * p.estoque)])]);
+  $('#tela').onclick = (ev) => {
+    const b = ev.target.closest('[data-ed],[data-mv]'); if (!b) return;
+    if (b.dataset.ed) editarProduto(E.produtos.find((p) => p.id === +b.dataset.ed)); else movimentar(+b.dataset.mv);
+  };
+  mostrarEstoque();
+}
+function estoqueFiltrado() {
+  const f = $('#filtros'), t = semAcento(f.busca.value.trim()), ver = f.ver.value;
+  return E.produtos.filter((p) => (ver === 'inativos' ? !p.ativo : p.ativo) && (ver !== 'baixo' || p.estoque <= p.minimo) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t)));
+}
+function mostrarEstoque() {
+  const l = estoqueFiltrado(), c = soma(l, (p) => p.custo_cent * p.estoque), v = soma(l, (p) => p.venda_cent * p.estoque);
+  $('#res').innerHTML = `<p class="so-impressao">Posição em ${dataBR(hoje())}</p>` + kpi([['Produtos', l.length], ['Peças em estoque', soma(l, (p) => p.estoque)], ['Valor em custo', reais(c)], ['Valor em venda', reais(v)], ['Baixo ou zerado', l.filter((p) => p.estoque <= p.minimo).length]]) +
+    `<section class="cartao">${tabela(['Código', 'Produto', '#Custo', '#Venda', '#Margem', '#Saldo', ''], l.map((p) => `<tr><td>${p.codigo}</td><td>${esc(p.nome)}</td><td class="n">${reais(p.custo_cent)}</td><td class="n">${reais(p.venda_cent)}</td><td class="n">${pct((p.venda_cent - p.custo_cent) / p.venda_cent)}</td><td class="n"><b>${p.estoque}</b>${p.estoque <= p.minimo ? `<br><span class="pequeno ${classeSaldo(p)}">${p.estoque ? 'Baixo' : 'Zerado'}</span>` : ''}</td><td class="n"><button data-mv="${p.id}">Movimentar</button> <button data-ed="${p.id}">Editar</button></td></tr>`), 'Nenhum produto aqui.')}</section>`;
+}
+function lerInteiro(v, nome) { const s = String(v).trim(); if (!/^\d+$/.test(s)) throw new Error(`${nome}: use só números inteiros.`); return Number(s); }
+function lerDinheiro(v, nome) { const c = centavos(v); if (!String(v).trim() || isNaN(c)) throw new Error(`${nome}: valor inválido.`); return c; }
+function editarProduto(p) {
+  janela(`<h2>${p ? 'Editar produto' : 'Cadastrar produto'}</h2>
+    <label>Código (só números) <input name="codigo" inputmode="numeric" required value="${p ? p.codigo : ''}"></label>
+    <label>Nome <input name="nome" maxlength="120" required value="${esc(p?.nome)}"></label>
+    <div class="grade"><label>Custo de produção (R$) <input name="custo" inputmode="decimal" required value="${p ? decimal(p.custo_cent) : ''}"></label>
+    <label>Valor de venda (R$) <input name="venda" inputmode="decimal" required value="${p ? decimal(p.venda_cent) : ''}"></label></div>
+    <div class="grade">${p ? '' : '<label>Quantidade em estoque <input name="estoque" inputmode="numeric" value="0"></label>'}
+    <label>Avisar quando chegar a <input name="minimo" inputmode="numeric" value="${p ? p.minimo : 0}"></label></div>
+    ${p ? `<p class="fraco pequeno" style="margin:0">Saldo atual: ${p.estoque}. Para mudar, use Movimentar.</p><label>Situação <select name="ativo"><option value="1">Ativo</option><option value="" ${p.ativo ? '' : 'selected'}>Inativo (não aparece na venda)</option></select></label>` : ''}${acoes('Salvar')}`, async (f) => {
+    const c = { codigo: lerInteiro(f.codigo.value, 'Código'), nome: f.nome.value, custo_cent: lerDinheiro(f.custo.value, 'Custo'), venda_cent: lerDinheiro(f.venda.value, 'Venda'), minimo: lerInteiro(f.minimo.value, 'Aviso') };
+    if (p) await api('PUT', `/produtos/${p.id}`, { ...c, ativo: !!f.ativo.value });
+    else await api('POST', '/produtos', { ...c, estoque: lerInteiro(f.estoque.value, 'Quantidade'), data: hoje() });
+    avisar('Produto salvo.'); navegar();
+  });
+}
+function movimentar(id) {
+  const lista = E.produtos.filter((p) => p.ativo || p.id === id);
+  if (!lista.length) { avisar('Cadastre um produto primeiro.'); return; }
+  const f = janela(`<h2>Movimentar estoque</h2>
+    <label>Produto <select name="produto">${lista.map((p) => `<option value="${p.id}" ${p.id === id ? 'selected' : ''}>${p.codigo} - ${esc(p.nome)} (saldo ${p.estoque})</option>`).join('')}</select></label>
+    <label>O que aconteceu <select name="tipo"><option value="entrada">Entrada: produzi ou recebi peças</option><option value="saida">Saída sem venda: perda, brinde, uso próprio</option><option value="contagem">Contagem: corrigir o saldo</option></select></label>
+    <label><span id="rot">Quantidade que entrou</span> <input name="qtd" inputmode="numeric" required></label>
+    <label>Data <input type="date" name="data" value="${hoje()}" required></label>
+    <label>Observação (opcional) <input name="motivo" maxlength="200"></label>${acoes('Gravar')}`, async (f) => {
+    await api('POST', '/movimentos', { produto_id: +f.produto.value, tipo: f.tipo.value, qtd: lerInteiro(f.qtd.value, 'Quantidade'), data: f.data.value, motivo: f.motivo.value });
+    avisar('Estoque atualizado.'); navegar();
+  });
+  f.tipo.onchange = () => { $('#rot').textContent = { entrada: 'Quantidade que entrou', saida: 'Quantidade que saiu', contagem: 'Quantidade contada agora' }[f.tipo.value]; };
+}
+function lerCSV(t) {
+  t = t.replace(/^\ufeff/, '');
+  const sep = (t.split('\n')[0].match(/;/g) || []).length ? ';' : ',';
+  const linhas = [[]]; let c = '', q = false;
+  for (let i = 0; i < t.length; i++) {
+    const x = t[i];
+    if (q) { if (x === '"') { if (t[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += x; }
+    else if (x === '"') q = true;
+    else if (x === sep) { linhas.at(-1).push(c); c = ''; }
+    else if (x === '\n') { linhas.at(-1).push(c); c = ''; linhas.push([]); }
+    else if (x !== '\r') c += x;
+  }
+  linhas.at(-1).push(c);
+  return linhas.filter((l) => l.some((v) => v.trim()));
+}
+function importar() {
+  janela(`<h2>Importar produtos</h2><p style="margin:0">Arquivo CSV com as colunas, nesta ordem: Código; Nome; Custo; Venda; Quantidade; Mínimo. A primeira linha é o título.</p>
+    <p class="fraco pequeno" style="margin:0">Só cadastra produtos novos. Códigos que já existem não são alterados.</p>
+    <label>Arquivo <input type="file" name="arq" accept=".csv,text/csv" required></label>${acoes('Importar')}`, async (f) => {
+    const buf = await f.arq.files[0].arrayBuffer(); let t;
+    try { t = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { t = new TextDecoder('windows-1252').decode(buf); }
+    const erros = []; let n = 0;
+    for (const [i, l] of lerCSV(t).slice(1).entries()) {
+      try {
+        await api('POST', '/produtos', { codigo: lerInteiro(l[0], 'Código'), nome: l[1], custo_cent: lerDinheiro(l[2], 'Custo'), venda_cent: lerDinheiro(l[3], 'Venda'), estoque: lerInteiro(l[4] || '0', 'Quantidade'), minimo: lerInteiro(l[5] || '0', 'Mínimo'), data: hoje() });
+        n++;
+      } catch (e) { if (!token) throw e; erros.push(`Linha ${i + 2}: ${e.message}`); }
+    }
+    navegar();
+    if (erros.length) throw new Error(`${n} cadastrados. ${erros.slice(0, 5).join(' ')}${erros.length > 5 ? ` E mais ${erros.length - 5}.` : ''}`);
+    avisar(`${n} produtos cadastrados.`);
+  });
+}
+
+// ---------- movimentos ----------
+let movs = [];
+const TIPOS = { entrada: 'Entrada', saida: 'Saída', ajuste: 'Contagem', venda: 'Venda', cancelamento: 'Venda cancelada' };
+function telaMovimentos() {
+  $('#tela').innerHTML = `<div class="topo"><h1>Entradas e saídas</h1>${botoesRelatorio}</div>
+  <form id="filtros" class="cartao grade nao-imprimir">${camposPeriodo()}<label>Produto <select name="produto">${produtosOpc()}</select></label>
+  <label>Tipo <select name="tipo">${opcoes(Object.entries(TIPOS), 'Todos')}</select></label></form><div id="res"><p class="vazio">Carregando...</p></div>`;
+  $('#tela').onclick = null;
+  $('#imprimir').onclick = () => print();
+  $('#csv').onclick = () => baixarCSV(`movimentos_${periodo.de}_a_${periodo.ate}.csv`, [['Data', 'Código', 'Produto', 'Tipo', 'Quantidade', 'Saldo após', 'Pedido', 'Observação'],
+    ...movsFiltrados().map((m) => [dataBR(m.data), m.codigo, m.nome, TIPOS[m.tipo], m.qtd, m.saldo, m.venda_id || '', m.motivo])]);
+  ligarFiltros($('#filtros'), async () => { movs = (await api('GET', `/movimentos?de=${periodo.de}&ate=${periodo.ate}`)).movimentos; }, mostrarMovs);
+}
+const movsFiltrados = () => { const f = $('#filtros'); return movs.filter((m) => (!f.produto.value || m.produto_id === +f.produto.value) && (!f.tipo.value || m.tipo === f.tipo.value)); };
+function mostrarMovs() {
+  const l = movsFiltrados(), ent = soma(l, (m) => Math.max(m.qtd, 0)), sai = -soma(l, (m) => Math.min(m.qtd, 0));
+  $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}</p>` + kpi([['Peças que entraram', ent], ['Peças que saíram', sai], ['Diferença', ent - sai], ['Movimentos', l.length]]) +
+    `<section class="cartao">${tabela(['Data', 'Produto', 'Tipo', '#Quantidade', '#Saldo após', 'Observação'], l.map((m) => `<tr><td>${dataBR(m.data)}</td><td>${esc(m.nome)}<br><span class="fraco pequeno">Cód. ${m.codigo}</span></td><td>${TIPOS[m.tipo]}${m.venda_id ? ` <span class="fraco">nº ${m.venda_id}</span>` : ''}</td><td class="n">${m.qtd > 0 ? '+' : '−'}${Math.abs(m.qtd)}</td><td class="n">${m.saldo}</td><td>${esc(m.motivo)}</td></tr>`), 'Nenhum movimento neste período.')}</section>`;
+}
+
+// ---------- início ----------
+if (token) abrir().catch((e) => { if (token) { $('#app').hidden = false; $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p><button onclick="location.reload()">Tentar de novo</button>`; } });
+else sair();

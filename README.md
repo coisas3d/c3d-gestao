@@ -1,0 +1,32 @@
+# Coisas 3D - Gestão de estoque e vendas
+
+- **Tela:** arquivos desta pasta, publicados pelo GitHub Pages.
+- **Dados:** banco D1 da Cloudflare, acessado pelo Worker em `servidor/worker.js`.
+
+O repositório é público. Nunca coloque aqui senhas, planilhas ou dados de clientes.
+
+## 1. Criar o servidor na Cloudflare (uma vez)
+
+1. No painel da Cloudflare, crie um banco **D1** chamado `c3d-gestao`.
+2. Crie um **Worker** chamado `c3d-gestao`.
+3. Em **Edit code**, apague o exemplo, cole todo o conteúdo de `servidor/worker.js` e clique em **Deploy**.
+4. Nas configurações do Worker, adicione um **binding** do tipo D1: nome `DB`, banco `c3d-gestao`.
+5. Adicione a variável `APP_SENHA`, do tipo **Secret**, com a senha de acesso (mínimo de 8 caracteres; prefira 12 ou mais).
+6. Abra o endereço do Worker. Deve aparecer `{"servico":"Coisas 3D Gestão","ok":true}`.
+7. Se o endereço for diferente do que está em `config.js`, corrija o arquivo.
+
+As tabelas são criadas sozinhas no primeiro login.
+
+## 2. Ligar o site no GitHub (uma vez)
+
+No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > Save**.
+
+## 3. Uso
+
+- **Vender:** lança o pedido e dá baixa no estoque depois da confirmação.
+- **Vendas:** relatórios com filtros, e cancelamento de pedido (os itens voltam para o estoque).
+- **Estoque:** cadastro, entradas, saídas, contagem e importação de CSV.
+- **Movimentos:** histórico de tudo que entrou e saiu.
+
+Trocar a `APP_SENHA` desconecta todos os aparelhos.
+Para mudar vendedores ou formas de pagamento, edite as duas primeiras listas de `servidor/worker.js` e publique o Worker de novo.

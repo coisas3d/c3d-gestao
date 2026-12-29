@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#111111">
+<title>Coisas 3D - Gestão</title>
+<link rel="icon" href="img/icone-192.png">
+<link rel="apple-touch-icon" href="img/icone-192.png">
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<main id="login" hidden>
+  <form id="f-login" class="cartao">
+    <img src="img/icone-512.png" alt="Coisas 3D Personalizados" width="150" height="150">
+    <h1>Estoque e vendas</h1>
+    <label>Senha <input type="password" name="senha" autocomplete="current-password" required></label>
+    <p class="erro" role="alert"></p>
+    <button class="principal">Entrar</button>
+  </form>
+</main>
+<div id="app" hidden>
+  <header>
+    <img src="img/icone-192.png" alt="Coisas 3D" width="40" height="40">
+    <nav aria-label="Telas">
+      <a href="#vender">Vender</a><a href="#vendas">Vendas</a><a href="#estoque">Estoque</a><a href="#movimentos">Movimentos</a>
+    </nav>
+    <button id="sair" class="texto">Sair</button>
+  </header>
+  <main id="tela"></main>
+</div>
+<dialog id="dlg"></dialog>
+<div id="aviso" role="status"></div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

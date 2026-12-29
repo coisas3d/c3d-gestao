@@ -1,0 +1,7 @@
+# Dados do negócio e senhas nunca vão para o GitHub
+*.csv
+*.xlsx
+*.txt
+.env
+.dev.vars
+desktop.ini

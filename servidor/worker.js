@@ -1,0 +1,351 @@
+/*
+  Coisas 3D - Gestão de estoque e vendas (servidor)
+  Cole este arquivo inteiro num Worker da Cloudflare.
+  Configuração necessária no Worker:
+    - Binding D1 chamado DB
+    - Variável secreta APP_SENHA (mínimo de 8 caracteres)
+  As tabelas são criadas sozinhas no primeiro acesso.
+*/
+const VENDEDORES = ['Jellison', 'Jordania', 'Teresinha'];
+const PAGAMENTOS = ['Dinheiro', 'Pix', 'Cartão'];
+const DIAS_DE_LOGIN = 30;
+const MAX_ERROS_SENHA = 10; // por IP, a cada 15 minutos
+
+const TABELAS = [
+  `CREATE TABLE IF NOT EXISTS produtos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    codigo INTEGER NOT NULL UNIQUE,
+    nome TEXT NOT NULL,
+    custo_cent INTEGER NOT NULL CHECK (custo_cent >= 0),
+    venda_cent INTEGER NOT NULL CHECK (venda_cent >= 0),
+    estoque INTEGER NOT NULL DEFAULT 0 CHECK (estoque >= 0),
+    minimo INTEGER NOT NULL DEFAULT 0,
+    ativo INTEGER NOT NULL DEFAULT 1,
+    criado_em TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS vendas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chave TEXT NOT NULL UNIQUE,
+    vendedor TEXT NOT NULL,
+    cliente TEXT NOT NULL,
+    data TEXT NOT NULL,
+    pagamento TEXT NOT NULL,
+    subtotal_cent INTEGER NOT NULL,
+    desconto_cent INTEGER NOT NULL DEFAULT 0,
+    total_cent INTEGER NOT NULL,
+    custo_cent INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ok',
+    motivo_cancelamento TEXT,
+    criado_em TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS venda_itens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    venda_id INTEGER NOT NULL,
+    produto_id INTEGER NOT NULL,
+    codigo INTEGER NOT NULL,
+    nome TEXT NOT NULL,
+    qtd INTEGER NOT NULL CHECK (qtd > 0),
+    venda_cent INTEGER NOT NULL,
+    custo_cent INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS movimentos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    produto_id INTEGER NOT NULL,
+    tipo TEXT NOT NULL,
+    qtd INTEGER NOT NULL,
+    saldo INTEGER NOT NULL,
+    motivo TEXT NOT NULL DEFAULT '',
+    venda_id INTEGER,
+    data TEXT NOT NULL,
+    criado_em TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS erros_senha (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS i_vendas_data ON vendas (data)`,
+  `CREATE INDEX IF NOT EXISTS i_itens_venda ON venda_itens (venda_id)`,
+  `CREATE INDEX IF NOT EXISTS i_mov_data ON movimentos (data)`,
+];
+
+class Erro extends Error {
+  constructor(status, msg) { super(msg); this.status = status; }
+}
+
+const CABECALHOS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+  'Access-Control-Max-Age': '86400',
+  'Cache-Control': 'no-store',
+};
+const json = (dados, status = 200) => new Response(JSON.stringify(dados), {
+  status, headers: { ...CABECALHOS, 'Content-Type': 'application/json; charset=utf-8' },
+});
+
+// ---------- login ----------
+const enc = new TextEncoder();
+const chaveHmac = (s) => crypto.subtle.importKey('raw', enc.encode(s), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+const deHex = (h) => new Uint8Array((h.match(/../g) || []).map((x) => parseInt(x, 16)));
+
+function segredo(env) {
+  if (!env.APP_SENHA || env.APP_SENHA.length < 8) {
+    throw new Erro(500, 'Falta configurar a variável APP_SENHA no Worker (mínimo de 8 caracteres).');
+  }
+  return env.APP_SENHA;
+}
+async function criarToken(env) {
+  const exp = String(Date.now() + DIAS_DE_LOGIN * 864e5);
+  return exp + '.' + hex(await crypto.subtle.sign('HMAC', await chaveHmac(segredo(env)), enc.encode('login:' + exp)));
+}
+async function exigirLogin(req, env) {
+  const s = segredo(env);
+  const m = /^Bearer (\d{1,15})\.([0-9a-f]{64})$/.exec(req.headers.get('Authorization') || '');
+  const ok = m && Number(m[1]) > Date.now() &&
+    await crypto.subtle.verify('HMAC', await chaveHmac(s), deHex(m[2]), enc.encode('login:' + m[1]));
+  if (!ok) throw new Erro(401, 'Entre com a senha para continuar.');
+}
+async function entrar(req, env, corpo) {
+  const s = segredo(env);
+  const ip = req.headers.get('CF-Connecting-IP') || 'local';
+  const corte = Date.now() - 15 * 6e4;
+  const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM erros_senha WHERE ip = ? AND quando > ?').bind(ip, corte).first();
+  if (n.n >= MAX_ERROS_SENHA) throw new Erro(429, 'Muitas tentativas. Espere 15 minutos.');
+  // compara por HMAC para não vazar a senha pelo tempo de resposta
+  const k = await chaveHmac(s);
+  const certo = await crypto.subtle.sign('HMAC', k, enc.encode(s));
+  if (!await crypto.subtle.verify('HMAC', k, certo, enc.encode(String(corpo.senha ?? '')))) {
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM erros_senha WHERE quando <= ?').bind(corte),
+      env.DB.prepare('INSERT INTO erros_senha (ip, quando) VALUES (?, ?)').bind(ip, Date.now()),
+    ]);
+    throw new Erro(401, 'Senha incorreta.');
+  }
+  return { token: await criarToken(env) };
+}
+
+// ---------- validação ----------
+function inteiro(v, nome, min, max = 1e9) {
+  if (!Number.isInteger(v) || v < min || v > max) throw new Erro(400, `${nome}: valor inválido.`);
+  return v;
+}
+function texto(v, nome, max, obrigatorio = true) {
+  const t = String(v ?? '').trim();
+  if (obrigatorio && !t) throw new Erro(400, `Informe: ${nome}.`);
+  if (t.length > max) throw new Erro(400, `${nome}: texto muito longo.`);
+  return t;
+}
+function dataValida(v) {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? new Date(v + 'T00:00:00Z') : null;
+  if (!d || isNaN(d) || d.toISOString().slice(0, 10) !== v) throw new Erro(400, 'Data inválida.');
+  return v;
+}
+function escolha(v, lista, nome) {
+  if (!lista.includes(v)) throw new Erro(400, `Escolha: ${nome}.`);
+  return v;
+}
+function dadosProduto(c) {
+  return [
+    inteiro(c.codigo, 'Código', 1, 999999999999),
+    texto(c.nome, 'nome do produto', 120),
+    inteiro(c.custo_cent, 'Custo de produção', 0),
+    inteiro(c.venda_cent, 'Valor de venda', 0),
+    inteiro(c.minimo ?? 0, 'Estoque mínimo', 0),
+  ];
+}
+const agora = () => new Date().toISOString();
+const falhou = (e, trecho) => String(e && e.message).includes(trecho);
+
+// ---------- produtos ----------
+async function inicio(env) {
+  const [p, c] = await env.DB.batch([
+    env.DB.prepare('SELECT * FROM produtos ORDER BY nome COLLATE NOCASE'),
+    env.DB.prepare('SELECT cliente, MAX(id) AS u FROM vendas GROUP BY cliente ORDER BY u DESC LIMIT 300'),
+  ]);
+  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS };
+}
+async function criarProduto(env, c) {
+  const d = dadosProduto(c);
+  const qtd = inteiro(c.estoque ?? 0, 'Quantidade', 0);
+  const data = dataValida(c.data);
+  const cmds = [env.DB.prepare('INSERT INTO produtos (codigo, nome, custo_cent, venda_cent, minimo, estoque, criado_em) VALUES (?,?,?,?,?,?,?)').bind(...d, qtd, agora())];
+  if (qtd > 0) {
+    cmds.push(env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, data, criado_em)
+      SELECT id, 'entrada', ?, estoque, 'Estoque inicial', ?, ? FROM produtos WHERE codigo = ?`).bind(qtd, data, agora(), d[0]));
+  }
+  try { await env.DB.batch(cmds); } catch (e) {
+    if (falhou(e, 'UNIQUE')) throw new Erro(409, `Já existe um produto com o código ${d[0]}.`);
+    throw e;
+  }
+  return { ok: true };
+}
+async function editarProduto(env, id, c) {
+  const d = dadosProduto(c);
+  let r;
+  try {
+    r = await env.DB.prepare('UPDATE produtos SET codigo=?, nome=?, custo_cent=?, venda_cent=?, minimo=?, ativo=? WHERE id=?')
+      .bind(...d, c.ativo ? 1 : 0, id).run();
+  } catch (e) {
+    if (falhou(e, 'UNIQUE')) throw new Erro(409, `Já existe um produto com o código ${d[0]}.`);
+    throw e;
+  }
+  if (!r.meta.changes) throw new Erro(404, 'Produto não encontrado.');
+  return { ok: true };
+}
+async function movimentar(env, c) {
+  const id = inteiro(c.produto_id, 'Produto', 1);
+  const tipo = escolha(c.tipo, ['entrada', 'saida', 'contagem'], 'tipo de movimento');
+  const n = inteiro(c.qtd, 'Quantidade', tipo === 'contagem' ? 0 : 1);
+  const data = dataValida(c.data);
+  const motivo = texto(c.motivo, 'Motivo', 200, false);
+  const p = await env.DB.prepare('SELECT estoque FROM produtos WHERE id = ?').bind(id).first();
+  if (!p) throw new Erro(404, 'Produto não encontrado.');
+  const delta = tipo === 'entrada' ? n : tipo === 'saida' ? -n : n - p.estoque;
+  if (!delta) throw new Erro(400, 'A contagem é igual ao saldo atual. Nada mudou.');
+  // Na contagem, só grava se o saldo ainda for o que foi lido.
+  const sql = tipo === 'contagem'
+    ? env.DB.prepare('UPDATE produtos SET estoque = CASE WHEN estoque = ? THEN ? ELSE -1 END WHERE id = ?').bind(p.estoque, n, id)
+    : env.DB.prepare('UPDATE produtos SET estoque = estoque + ? WHERE id = ?').bind(delta, id);
+  try {
+    await env.DB.batch([sql,
+      env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, data, criado_em)
+        SELECT id, ?, ?, estoque, ?, ?, ? FROM produtos WHERE id = ?`)
+        .bind(tipo === 'contagem' ? 'ajuste' : tipo, delta, motivo, data, agora(), id)]);
+  } catch (e) {
+    if (falhou(e, 'CHECK')) {
+      throw new Erro(409, tipo === 'contagem' ? 'O saldo mudou enquanto você contava. Confira e tente de novo.' : 'Estoque insuficiente para esta saída.');
+    }
+    throw e;
+  }
+  return { ok: true };
+}
+async function listarMovimentos(env, q) {
+  const r = await env.DB.prepare(`SELECT m.*, p.codigo, p.nome FROM movimentos m JOIN produtos p ON p.id = m.produto_id
+    WHERE m.data BETWEEN ? AND ? ORDER BY m.data DESC, m.id DESC`)
+    .bind(dataValida(q.get('de')), dataValida(q.get('ate'))).all();
+  return { movimentos: r.results };
+}
+
+// ---------- vendas ----------
+async function vendaPorChave(env, chave) {
+  const v = await env.DB.prepare('SELECT id, total_cent FROM vendas WHERE chave = ?').bind(chave).first();
+  return v && { ok: true, id: v.id, total_cent: v.total_cent };
+}
+async function criarVenda(env, c) {
+  const chave = texto(c.chave, 'chave', 64);
+  const repetida = await vendaPorChave(env, chave); // reenvio por queda de internet
+  if (repetida) return repetida;
+
+  const vendedor = escolha(c.vendedor, VENDEDORES, 'vendedor');
+  const pagamento = escolha(c.pagamento, PAGAMENTOS, 'forma de pagamento');
+  const cliente = texto(c.cliente, 'nome do cliente', 120);
+  const data = dataValida(c.data);
+  if (!Array.isArray(c.itens) || !c.itens.length || c.itens.length > 40) throw new Erro(400, 'Adicione de 1 a 40 produtos ao pedido.');
+
+  const itens = new Map();
+  for (const i of c.itens) {
+    const id = inteiro(i.produto_id, 'Produto', 1);
+    itens.set(id, (itens.get(id) || 0) + inteiro(i.qtd, 'Quantidade', 1, 100000));
+  }
+  const ids = [...itens.keys()];
+  const { results } = await env.DB.prepare(`SELECT * FROM produtos WHERE ativo = 1 AND id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+  if (results.length !== ids.length) throw new Erro(409, 'Um dos produtos não está mais disponível. Atualize a tela.');
+
+  let subtotal = 0, custo = 0;
+  for (const p of results) {
+    const q = itens.get(p.id);
+    if (p.estoque < q) throw new Erro(409, `Estoque insuficiente: ${p.nome} tem ${p.estoque}.`);
+    subtotal += p.venda_cent * q;
+    custo += p.custo_cent * q;
+  }
+  const desconto = inteiro(c.desconto_cent ?? 0, 'Desconto', 0, subtotal);
+  const total = subtotal - desconto;
+  if (total !== c.total_cent) throw new Erro(409, 'O preço de um produto mudou. Confira o pedido e confirme de novo.');
+
+  const t = agora();
+  const cmds = [env.DB.prepare(`INSERT INTO vendas (chave, vendedor, cliente, data, pagamento, subtotal_cent, desconto_cent, total_cent, custo_cent, criado_em)
+    VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(chave, vendedor, cliente, data, pagamento, subtotal, desconto, total, custo, t)];
+  for (const p of results) {
+    const q = itens.get(p.id);
+    cmds.push(
+      env.DB.prepare('UPDATE produtos SET estoque = estoque - ? WHERE id = ?').bind(q, p.id),
+      env.DB.prepare(`INSERT INTO venda_itens (venda_id, produto_id, codigo, nome, qtd, venda_cent, custo_cent)
+        SELECT id, ?, ?, ?, ?, ?, ? FROM vendas WHERE chave = ?`).bind(p.id, p.codigo, p.nome, q, p.venda_cent, p.custo_cent, chave),
+      env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, venda_id, data, criado_em)
+        SELECT p.id, 'venda', ?, p.estoque, ?, v.id, ?, ? FROM produtos p, vendas v WHERE p.id = ? AND v.chave = ?`)
+        .bind(-q, cliente, data, t, p.id, chave));
+  }
+  // O batch é uma transação: ou grava tudo, ou nada.
+  try { await env.DB.batch(cmds); } catch (e) {
+    if (falhou(e, 'CHECK')) throw new Erro(409, 'O estoque mudou agora há pouco e não é mais suficiente. Confira o pedido.');
+    if (falhou(e, 'UNIQUE')) return vendaPorChave(env, chave);
+    throw e;
+  }
+  return vendaPorChave(env, chave);
+}
+async function cancelarVenda(env, id, c) {
+  const motivo = texto(c.motivo, 'motivo do cancelamento', 200);
+  const data = dataValida(c.data);
+  const v = await env.DB.prepare('SELECT status FROM vendas WHERE id = ?').bind(id).first();
+  if (!v) throw new Erro(404, 'Pedido não encontrado.');
+  if (v.status !== 'ok') throw new Erro(409, 'Este pedido já foi cancelado.');
+  const { results } = await env.DB.prepare('SELECT produto_id, qtd FROM venda_itens WHERE venda_id = ?').bind(id).all();
+  const t = agora();
+  const cmds = [];
+  // Tudo depende de o pedido ainda estar 'ok', para nunca devolver o estoque duas vezes.
+  for (const i of results) {
+    cmds.push(
+      env.DB.prepare(`UPDATE produtos SET estoque = estoque + ? WHERE id = ? AND EXISTS (SELECT 1 FROM vendas WHERE id = ? AND status = 'ok')`).bind(i.qtd, i.produto_id, id),
+      env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, venda_id, data, criado_em)
+        SELECT p.id, 'cancelamento', ?, p.estoque, ?, v.id, ?, ? FROM produtos p, vendas v WHERE p.id = ? AND v.id = ? AND v.status = 'ok'`)
+        .bind(i.qtd, motivo, data, t, i.produto_id, id));
+  }
+  cmds.push(env.DB.prepare(`UPDATE vendas SET status = 'cancelada', motivo_cancelamento = ? WHERE id = ? AND status = 'ok'`).bind(motivo, id));
+  await env.DB.batch(cmds);
+  return { ok: true };
+}
+async function listarVendas(env, q) {
+  const de = dataValida(q.get('de')), ate = dataValida(q.get('ate'));
+  const [v, i] = await env.DB.batch([
+    env.DB.prepare('SELECT * FROM vendas WHERE data BETWEEN ? AND ? ORDER BY data DESC, id DESC').bind(de, ate),
+    env.DB.prepare('SELECT i.* FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE v.data BETWEEN ? AND ? ORDER BY i.id').bind(de, ate),
+  ]);
+  const porVenda = new Map(v.results.map((x) => { delete x.chave; x.itens = []; return [x.id, x]; }));
+  for (const x of i.results) porVenda.get(x.venda_id)?.itens.push(x);
+  return { vendas: v.results };
+}
+
+// ---------- rotas ----------
+let tabelasProntas = false;
+async function rotear(req, env) {
+  const url = new URL(req.url);
+  const rota = req.method + ' ' + url.pathname.replace(/\/+$/, '');
+  if (rota === 'GET ') return { servico: 'Coisas 3D Gestão', ok: true };
+  if (!env.DB) throw new Erro(500, 'Falta ligar o banco D1 ao Worker com o nome DB.');
+  if (!tabelasProntas) {
+    await env.DB.batch(TABELAS.map((s) => env.DB.prepare(s)));
+    tabelasProntas = true;
+  }
+  let corpo = {};
+  if (req.method !== 'GET') {
+    try { corpo = await req.json(); } catch { corpo = null; }
+    if (!corpo || typeof corpo !== 'object') throw new Erro(400, 'Dados inválidos.');
+  }
+  if (rota === 'POST /entrar') return entrar(req, env, corpo);
+  await exigirLogin(req, env);
+  let m;
+  if (rota === 'GET /inicio') return inicio(env);
+  if (rota === 'POST /produtos') return criarProduto(env, corpo);
+  if ((m = /^PUT \/produtos\/(\d+)$/.exec(rota))) return editarProduto(env, +m[1], corpo);
+  if (rota === 'POST /movimentos') return movimentar(env, corpo);
+  if (rota === 'GET /movimentos') return listarMovimentos(env, url.searchParams);
+  if (rota === 'POST /vendas') return criarVenda(env, corpo);
+  if (rota === 'GET /vendas') return listarVendas(env, url.searchParams);
+  if ((m = /^POST \/vendas\/(\d+)\/cancelar$/.exec(rota))) return cancelarVenda(env, +m[1], corpo);
+  throw new Erro(404, 'Endereço não encontrado.');
+}
+
+export default {
+  async fetch(req, env) {
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CABECALHOS });
+    try { return json(await rotear(req, env)); } catch (e) {
+      if (e instanceof Erro) return json({ erro: e.message }, e.status);
+      console.error(e);
+      return json({ erro: 'Erro inesperado no servidor. Tente de novo.' }, 500);
+    }
+  },
+};
