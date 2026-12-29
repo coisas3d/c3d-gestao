@@ -66,7 +66,7 @@ const foto = (p) => (p.imagem_em && minis.has(p.id) ? `<img class="mini" src="${
 const fotoAbre = (p) => (p.imagem_em && minis.has(p.id) ? `<button type="button" class="abre" data-foto="${p.id}" aria-label="Ver foto de ${esc(p.nome)}">${foto(p)}</button>` : foto(p));
 const tamanho = (p) => { // Altura x Largura x Profundidade (a coluna no banco se chama espessura)
   const l = [['A', p.altura], ['L', p.largura], ['P', p.espessura]].filter((x) => x[1]).map(([n, v]) => `${n} ${String(v).replace('.', ',')}`);
-  return l.length ? l.join(' × ') + ' cm' : '';
+  return l.length ? l.join(' × ') + ' mm' : '';
 };
 async function verFoto(id) {
   const p = E.produtos.find((x) => x.id === id);
@@ -78,13 +78,15 @@ async function verFoto(id) {
 document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-foto]'); if (b) verFoto(+b.dataset.foto); });
 
 // ---------- login e navegação ----------
+// apaga só o acesso desta aba: outra pessoa pode ter entrado neste navegador
+function esquecer() { if (guarda.ler() === token) guarda.por(''); token = ''; }
 function sair() {
-  token = ''; guarda.por('');
+  esquecer();
   if ($('#dlg').open) $('#dlg').close();
   $('#app').hidden = true; $('#login').hidden = false; $('#tela').innerHTML = '';
 }
 function linkInvalido() {
-  guarda.por(''); token = '';
+  esquecer();
   if ($('#dlg').open) $('#dlg').close();
   $('#login').hidden = true; $('#app').hidden = false; $('header').hidden = true;
   $('#tela').innerHTML = '<div class="cartao"><h1>Seu link não vale mais</h1><p>Peça um link novo ao Jellison ou à Jordania.</p></div>';
@@ -459,8 +461,8 @@ function telaEstoque() {
   $('#filtros').oninput = (ev) => { if (ev.target.name === 'ordem') mudarOrdem(ev.target.value); mostrarEstoque(); }; $('#filtros').onsubmit = (ev) => ev.preventDefault();
   $('#novo').onclick = () => editarProduto(); $('#mov').onclick = () => movimentar(); $('#importar').onclick = importar;
   $('#imprimir').onclick = () => print();
-  $('#csv').onclick = () => baixarCSV(`estoque_${hoje()}.csv`, [['Código', 'Nome', 'Custo', 'Venda', 'Quantidade', 'Mínimo', 'Altura (cm)', 'Largura (cm)', 'Profundidade (cm)', 'Data fim', 'Total em custo', 'Total em venda'],
-    ...estoqueFiltrado().map((p) => [p.codigo, p.nome, decimal(p.custo_cent), decimal(p.venda_cent), p.estoque, p.minimo, cm(p.altura), cm(p.largura), cm(p.espessura), p.data_fim ? dataBR(p.data_fim) : '', decimal(p.custo_cent * p.estoque), decimal(p.venda_cent * p.estoque)])]);
+  $('#csv').onclick = () => baixarCSV(`estoque_${hoje()}.csv`, [['Código', 'Nome', 'Custo', 'Venda', 'Quantidade', 'Mínimo', 'Altura (mm)', 'Largura (mm)', 'Profundidade (mm)', 'Data fim', 'Total em custo', 'Total em venda'],
+    ...estoqueFiltrado().map((p) => [p.codigo, p.nome, decimal(p.custo_cent), decimal(p.venda_cent), p.estoque, p.minimo, medida(p.altura), medida(p.largura), medida(p.espessura), p.data_fim ? dataBR(p.data_fim) : '', decimal(p.custo_cent * p.estoque), decimal(p.venda_cent * p.estoque)])]);
   $('#tela').onclick = (ev) => {
     const b = ev.target.closest('[data-ed],[data-mv],[data-ex],[data-fim]'); if (!b) return;
     const p = E.produtos.find((x) => x.id === +(b.dataset.ex || b.dataset.fim));
@@ -487,7 +489,7 @@ const ordenar = (l) => {
   const nome = (x, y) => x.nome.localeCompare(y.nome, 'pt-BR', { numeric: true, sensitivity: 'base' }) || x.codigo - y.codigo;
   return [...l].sort({ az: nome, za: (x, y) => nome(y, x), cres: (x, y) => x.codigo - y.codigo, decr: (x, y) => y.codigo - x.codigo }[ordem]);
 };
-const cm = (v) => (v ? String(v).replace('.', ',') : '');
+const medida = (v) => (v ? String(v).replace('.', ',') : '');
 function lerMedida(v, nome) {
   const n = Number(String(v ?? '').trim().replace(',', '.'));
   if (!String(v ?? '').trim()) return null;
@@ -535,7 +537,7 @@ function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
     <label>Valor de venda (R$) <input name="venda" inputmode="decimal" required value="${base.nome ? decimal(base.venda_cent) : ''}"></label></div>
     <div class="grade">${p ? '' : '<label>Quantidade em estoque <input name="estoque" inputmode="numeric" value="0"></label>'}
     <label>Avisar quando chegar a <input name="minimo" inputmode="numeric" value="${p ? p.minimo : 0}"></label></div>
-    <fieldset><legend>Tamanho em centímetros (opcional)</legend><div class="grade tres"><label>Altura <input name="altura" inputmode="decimal" value="${cm(base.altura)}"></label><label>Largura <input name="largura" inputmode="decimal" value="${cm(base.largura)}"></label><label>Profundidade <input name="espessura" inputmode="decimal" value="${cm(base.espessura)}"></label></div></fieldset>
+    <fieldset><legend>Tamanho em milímetros (opcional)</legend><div class="grade tres"><label>Altura <input name="altura" inputmode="decimal" value="${medida(base.altura)}"></label><label>Largura <input name="largura" inputmode="decimal" value="${medida(base.largura)}"></label><label>Profundidade <input name="espessura" inputmode="decimal" value="${medida(base.espessura)}"></label></div></fieldset>
     <div class="campo-foto"><span id="previa">${p ? foto(p) : '<span class="mini"></span>'}</span><div><label>Foto (opcional) <input type="file" name="foto" accept="image/*"></label><button type="button" class="texto" id="tirar" ${p?.imagem_em ? '' : 'hidden'}>Tirar foto do cadastro</button></div></div>
     ${p ? `<p class="fraco pequeno" style="margin:0">Saldo atual: ${p.estoque}. Para mudar, use Movimentar.</p><label>Data fim: não vender a partir de (vazio = sem data fim) <input type="date" name="fim" value="${p.data_fim || ''}"></label>` : ''}${acoes('Salvar')}`, async (f) => {
     if (nova instanceof Promise) nova = await nova;

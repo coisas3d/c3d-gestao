@@ -219,7 +219,7 @@ function dadosProduto(c) {
     medida(c.altura, 'Altura'), medida(c.largura, 'Largura'), medida(c.espessura, 'Espessura'),
   ];
 }
-function medida(v, nome) { // em centímetros
+function medida(v, nome) { // em milímetros
   if (v === null || v === undefined) return null;
   if (typeof v !== 'number' || !(v > 0) || v > 10000) throw new Erro(400, `${nome}: valor inválido.`);
   return v;

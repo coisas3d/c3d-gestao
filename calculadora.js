@@ -53,7 +53,7 @@ async function telaOrcar() {
     <label>Nome do cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(orc.cliente)}"></label>
     <label>Nome da peça <input name="descricao" maxlength="120" placeholder="Ex.: Vaso geométrico" value="${esc(orc.descricao)}"></label>
     <label>Código do produto no Maker World (opcional) <input name="makerworld" maxlength="200" placeholder="Ex.: 3056321, ou cole o link" value="${esc(orc.makerworld)}"></label>
-    <fieldset><legend>Tamanho em centímetros (opcional)</legend><div class="grade tres"><label>Altura <input name="altura" inputmode="decimal" value="${esc(orc.altura)}"></label><label>Largura <input name="largura" inputmode="decimal" value="${esc(orc.largura)}"></label><label>Profundidade <input name="espessura" inputmode="decimal" value="${esc(orc.espessura)}"></label></div></fieldset>
+    <fieldset><legend>Tamanho em milímetros (opcional)</legend><div class="grade tres"><label>Altura <input name="altura" inputmode="decimal" value="${esc(orc.altura)}"></label><label>Largura <input name="largura" inputmode="decimal" value="${esc(orc.largura)}"></label><label>Profundidade <input name="espessura" inputmode="decimal" value="${esc(orc.espessura)}"></label></div></fieldset>
     <div>${cfg.filamentos.length > 1 ? '<h2>Peso total da peça, por filamento (gramas)</h2>' : ''}<div id="materiais"></div><button type="button" id="mais-mat" class="texto" ${cfg.filamentos.length > 1 ? '' : 'hidden'}>+ Outra cor ou filamento</button></div>
     <fieldset><legend>Tempo total de impressão</legend><div class="grade"><label>Horas <input name="horas" inputmode="decimal" placeholder="Ex.: 10 ou 10,2" value="${esc(orc.horas)}"></label><label>Minutos <input name="minutos" inputmode="decimal" value="${esc(orc.minutos)}"></label></div><p class="fraco pequeno" id="tempo" style="margin:.35rem 0 0"></p></fieldset>
     <div class="grade"><label>Quantidade <input name="qtd" inputmode="numeric" value="${esc(orc.qtd)}"></label>
@@ -162,7 +162,7 @@ function mostrarOrcamentos() {
 }
 // medidas do orçamento, que ficam guardadas como foram digitadas
 const medidas = (o) => ({ altura: num(o.dados.altura) || null, largura: num(o.dados.largura) || null, espessura: num(o.dados.espessura) || null });
-const tamanhoExtenso = (m) => [['altura', m.altura], ['largura', m.largura], ['profundidade', m.espessura]].filter((x) => x[1]).map(([n, v]) => `${cm(v)} cm de ${n}`).join(', ');
+const tamanhoExtenso = (m) => [['altura', m.altura], ['largura', m.largura], ['profundidade', m.espessura]].filter((x) => x[1]).map(([n, v]) => `${medida(v)} mm de ${n}`).join(', ');
 function pesoETempo(d) {
   const rende = num(d.rende) || 1, g = d.materiais.reduce((a, m) => a + num(m.g), 0) / rende, min = Math.round((num(d.horas) * 60 + num(d.minutos)) / rende);
   return [g ? `${g.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} g` : '--', min ? `${Math.floor(min / 60)} h ${min % 60} min` : '--'];
