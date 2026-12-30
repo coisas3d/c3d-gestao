@@ -84,7 +84,7 @@ let relogio;
 function avisar(t) { $('#aviso').textContent = t; clearTimeout(relogio); relogio = setTimeout(() => { $('#aviso').textContent = ''; }, 5000); }
 async function recarregar() {
   E = await api('GET', '/inicio');
-  mostrarAvisos(E.avisos); mostrarTeste(); mostrarConvite();
+  mostrarAvisos(E.avisos); mostrarLoja(E.loja); mostrarTeste(); mostrarConvite();
   // busca as miniaturas só quando alguma foto é nova ou mudou
   if (E.produtos.some((p) => p.imagem_em && minis.get(p.id)?.em !== p.imagem_em)) {
     try { minis = new Map((await api('GET', '/minis')).minis.map((m) => [m.produto_id, { em: m.imagem_em, src: m.mini }])); } catch (e) { if (!token) throw e; }
@@ -250,7 +250,7 @@ function telaVender() {
     <section class="cartao escolher"><h2>Produtos</h2>
       <div class="busca-ordem"><label>Buscar <input id="busca" type="search" placeholder="Código ou nome"></label>${campoCatLista()}${campoOrdem()}</div>
       <ul class="lista" id="lista"></ul></section>
-    <form id="f-venda" class="cartao pilha" novalidate>
+    <form id="f-venda" class="cartao pilha" novalidate>${faixaLoja()}
       <button type="button" class="so-celular" id="mais-produtos">Voltar aos produtos</button>
       <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedor ? [E.vendedor] : E.vendedores, pedido.vendedor)}</fieldset>
       <label>Cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(pedido.cliente)}"></label>
@@ -268,6 +268,7 @@ function telaVender() {
     </form>
     <div class="barra-pedido so-celular" id="barra-pedido"></div>
   </div>`;
+  ligarFaixaLoja();
   $('#mais-produtos').onclick = () => mudarPasso('produtos');
   $('#barra-pedido').onclick = (ev) => { if (ev.target.closest('button')) mudarPasso('pedido'); };
   const f = $('#f-venda');
@@ -365,7 +366,7 @@ function conferirPedido() {
   if (falta) { erro.scrollIntoView({ block: 'nearest' }); return; }
   // A mesma chave vale para reenvios do mesmo pedido: evita venda duplicada se a internet cair.
   const corpo = { vendedor: pedido.vendedor, cliente: pedido.cliente, data: pedido.data, pagamento: pedido.pagamento, desconto_cent: t.desc, total_cent: t.total, observacao: pedido.observacao.trim(), a_produzir: aProduzir(),
-    itens: itensPedido().map((i) => ({ produto_id: i.p.id, qtd: i.q, bonus: i.b })), ...(pedido.bonus.size ? { motivo_bonificacao: pedido.motivo.trim() } : {}) };
+    itens: itensPedido().map((i) => ({ produto_id: i.p.id, qtd: i.q, bonus: i.b })), ...(pedido.bonus.size ? { motivo_bonificacao: pedido.motivo.trim() } : {}), ...(pedido.loja ? { loja_id: pedido.loja.id } : {}) };
   // saldo e preço ficam fora: eles mudam quando o pedido já foi gravado e só a resposta se perdeu
   const assinatura = JSON.stringify({ ...corpo, a_produzir: 0, total_cent: 0 });
   if (pedido.assinatura !== assinatura) { pedido.assinatura = assinatura; pedido.chave = crypto.randomUUID(); }
@@ -378,11 +379,11 @@ function conferirPedido() {
     ${aProduzir() ? `<div class="alerta-prod">${AVISO}<br><b>Para produzir:</b> ${itensPedido().filter((i) => faltam(i.p, i.q)).map((i) => `${faltam(i.p, i.q)} × ${esc(i.p.nome)}`).join(', ')}</div>` : '<p class="fraco pequeno" style="margin:0">Ao confirmar, os itens saem do estoque.</p>'}${acoes('Sim, confirmar')}`, async () => {
     let r;
     try { r = await api('POST', '/vendas', { ...corpo, chave: pedido.chave }); } catch (e) { navegar(); throw new Error(/^Sem conexão/.test(e.message) ? 'A internet falhou. Toque de novo em "Sim, confirmar": o pedido não sai repetido.' : e.message); } // atualiza os saldos por trás da janela
-    const vendedor = pedido.vendedor;
-    pedido = pedidoNovo(); pedido.vendedor = vendedor;
+    const { vendedor, loja } = pedido;
+    pedido = pedidoNovo(); if (!loja) pedido.vendedor = vendedor;
     mudarPasso('produtos'); scrollTo(0, 0);
     avisar(`Pedido nº ${r.id} gravado: ${reais(r.total_cent)}.${r.etapa ? ' Entrou na fila de produção.' : ''}`);
-    navegar();
+    navegar(); if (loja) setTimeout(() => avisarCliente(loja, r)); // abre depois que esta janela fechar
   });
 }
 
@@ -453,7 +454,7 @@ function mostrarProducao() {
 }
 function telaVendas() {
   $('#tela').innerHTML = `<div class="topo"><h1>${E.vendedor ? 'Minhas vendas' : 'Relatório de vendas'}</h1>${botoesRelatorio}</div>
-  <section id="prod" class="cartao" style="margin-bottom:1rem"><p class="fraco" style="margin:0">Carregando...</p></section>
+  ${blocoLoja()}<section id="prod" class="cartao" style="margin-bottom:1rem"><p class="fraco" style="margin:0">Carregando...</p></section>
   <form id="filtros" class="cartao grade nao-imprimir">${camposPeriodo()}
     <label ${E.vendedor ? 'hidden' : ''}>Vendedor <select name="vendedor">${opcoes(E.vendedores.map((v) => [v, v]), 'Todos')}</select></label>
     ${campoCategoria()}<label>Produto <select name="produto">${produtosOpc()}</select></label>
@@ -469,6 +470,7 @@ function telaVendas() {
     ...linhasFiltradas().map(({ v, i, liq }) => [v.id, dataBR(v.data), v.vendedor, v.cliente, v.pagamento, v.status === 'ok' ? 'Confirmada' : 'Cancelada', i.codigo || 'Sob medida', i.nome, categoriaDaLinha({ i }), i.qtd,
       decimal(i.venda_cent), decimal(i.venda_cent * i.qtd - liq), decimal(liq), ...(E.vendedor ? [] : [decimal(i.custo_cent * i.qtd), decimal(liq - i.custo_cent * i.qtd)]), i.bonificado ? 'Sim' : 'Não', decimal(cheio(i)), i.bonificado ? v.motivo_bonificacao : '', ETAPAS[v.etapa] || 'Pronta entrega', i.a_produzir, v.entrega_prevista ? dataBR(v.entrega_prevista) : '', v.observacao || ''])]);
   $('#tela').onclick = (ev) => { const b = ev.target.closest('[data-venda]'); if (b) verVenda([...vendas, ...producao].find((v) => v.id === +b.dataset.venda)); };
+  ligarLoja();
   const caixa = $('#prod');
   api('GET', '/producao').then((r) => { producao = r.vendas; if (caixa.isConnected) mostrarProducao(); }).catch((e) => { if (caixa.isConnected) caixa.innerHTML = `<p class="erro">${esc(e.message)}</p>`; });
   if (E.vendedor) $('#mais').onclick = (ev) => { ev.target.textContent = $('#filtros').classList.toggle('tudo') ? 'Menos filtros' : 'Mais filtros'; };
@@ -655,7 +657,7 @@ function dataFim(p) {
   };
 }
 // Reduz a foto no aparelho antes de enviar, para ficar leve
-async function prepararFoto(arq, lado = 900, ladoMini = 0) { // ladoMini: miniatura inteira, sem cortar
+async function prepararFoto(arq, lado = 900, ladoMini = 0, comCapa = false) { // ladoMini: miniatura inteira, sem cortar
   let b; try { b = await createImageBitmap(arq); } catch { throw new Error('Não consegui abrir esta imagem. Use JPG ou PNG.'); }
   const gerar = (w, h, sx, sy, sw, sh, q) => {
     const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -667,7 +669,9 @@ async function prepararFoto(arq, lado = 900, ladoMini = 0) { // ladoMini: miniat
   let imagem, mini, q = 0.82; do { imagem = inteira(k, q); q -= 0.12; } while (imagem.length > 890000 && q > 0.2);
   if (!ladoMini) mini = gerar(144, 144, (b.width - l) / 2, (b.height - l) / 2, l, l, 0.75);
   else { q = 0.75; do { mini = inteira(Math.min(1, ladoMini / Math.max(b.width, b.height)), q); q -= 0.15; } while (mini.length > 60000 && q > 0.1); }
-  return { imagem, mini };
+  if (!comCapa) return { imagem, mini };
+  let capa; q = 0.75; do { capa = inteira(Math.min(1, 600 / Math.max(b.width, b.height)), q); q -= 0.12; } while (capa.length > 110000 && q > 0.1); // para a vitrine
+  return { imagem, mini, capa };
 }
 function lerInteiro(v, nome) { const s = String(v).trim(); if (!/^\d+$/.test(s)) throw new Error(`${nome}: use só números inteiros.`); return Number(s); }
 function lerDinheiro(v, nome) { const c = centavos(v); if (!String(v).trim() || isNaN(c)) throw new Error(`${nome}: valor inválido.`); return c; }
@@ -683,6 +687,7 @@ function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
     <label>Categoria <select name="categoria"><option value="">Sem categoria</option>${categorias().map((c) => `<option value="${c.id}" ${(p ? p.categoria_id === c.id : String(c.id) === catAtual) ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></label>
     ${categorias().length ? '' : '<p class="fraco pequeno" style="margin:0">Para criar categorias, use o botão Categorias na tela Estoque.</p>'}
     <label>Como é vendido <select name="personalizado"><option value="">Normal: usa o estoque; se faltar, entra na produção</option><option value="1" ${p?.personalizado ? 'selected' : ''}>Personalizado: sempre feito por encomenda</option></select></label>
+    <label class="caixa"><input type="checkbox" name="loja" ${p && !p.loja ? '' : 'checked'}> Mostrar na vitrine dos clientes</label>
     <div class="grade" id="c-saldo" ${p?.personalizado ? 'hidden' : ''}>${p ? '' : '<label>Quantidade em estoque <input name="estoque" inputmode="numeric" value="0"></label>'}
     <label>Avisar quando chegar a <input name="minimo" inputmode="numeric" value="${p ? p.minimo : 0}"></label></div>
     <fieldset><legend>Tamanho em milímetros (opcional)</legend><div class="grade tres"><label>Altura <input name="altura" inputmode="decimal" value="${medida(base.altura)}"></label><label>Largura <input name="largura" inputmode="decimal" value="${medida(base.largura)}"></label><label>Profundidade <input name="espessura" inputmode="decimal" value="${medida(base.espessura)}"></label></div></fieldset>
@@ -692,7 +697,7 @@ function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
     if (nova instanceof Promise) nova = await nova;
     await midias.pronto();
     const c = { codigo: lerInteiro(f.codigo.value, 'Código'), nome: f.nome.value, custo_cent: lerDinheiro(f.custo.value, 'Custo'), venda_cent: lerDinheiro(f.venda.value, 'Venda'), minimo: lerInteiro(f.minimo.value, 'Aviso'),
-      altura: lerMedida(f.altura.value, 'Altura'), largura: lerMedida(f.largura.value, 'Largura'), espessura: lerMedida(f.espessura.value, 'Profundidade'), personalizado: !!f.personalizado.value, categoria_id: f.categoria.value ? +f.categoria.value : null, imagem: nova };
+      altura: lerMedida(f.altura.value, 'Altura'), largura: lerMedida(f.largura.value, 'Largura'), espessura: lerMedida(f.espessura.value, 'Profundidade'), personalizado: !!f.personalizado.value, loja: f.loja.checked, categoria_id: f.categoria.value ? +f.categoria.value : null, imagem: nova };
     if (salvo) await api('PUT', `/produtos/${salvo}`, { ...c, data_fim: (p && f.fim.value) || null }, 90000); // a foto pode demorar em internet fraca
     else salvo = (await api('POST', '/produtos', { ...c, estoque: lerInteiro(f.estoque.value, 'Quantidade'), data: hoje() }, 90000)).id;
     try { await midias.salvar(salvo); } catch (e) { navegar(); throw new Error(`O produto foi salvo, mas o envio das fotos e vídeos parou. ${e.message} Toque em Salvar para continuar.`); }
@@ -704,7 +709,7 @@ function editarProduto(p, ini = {}) { // ini: valores sugeridos pela calculadora
   f.foto.onchange = async () => {
     const arq = f.foto.files[0]; if (!arq) return;
     $('.erro', f).textContent = '';
-    const minha = prepararFoto(arq, 1400); minha.catch(() => {}); nova = minha;
+    const minha = prepararFoto(arq, 1400, 0, true); minha.catch(() => {}); nova = minha;
     try { const r = await minha; if (nova === minha) nova = r; previa(r.mini); } catch (e) { nova = undefined; f.foto.value = ''; $('.erro', f).textContent = e.message; }
   };
   $('#tirar', f).onclick = () => { nova = p?.imagem_em ? null : undefined; f.foto.value = ''; previa(''); };
@@ -785,7 +790,7 @@ function mostrarMovs() {
 function iniciar() {
   if (typeof mostrarConvite === 'function') mostrarConvite();
   // página antiga guardada no aparelho, sem os arquivos novos: busca a página atual
-  if (typeof telaOrcamentos === 'undefined' || typeof mostrarTeste === 'undefined' || typeof gerirCategorias === 'undefined' || typeof verDetalhes === 'undefined') { location.replace(`${location.pathname}?v=${Date.now()}${location.hash}`); return; }
+  if (typeof telaOrcamentos === 'undefined' || typeof mostrarTeste === 'undefined' || typeof gerirCategorias === 'undefined' || typeof verDetalhes === 'undefined' || typeof mostrarLoja === 'undefined') { location.replace(`${location.pathname}?v=${Date.now()}${location.hash}`); return; }
   if (!token) { sair(); return; }
   abrir().catch((e) => { if (token) { $('#app').hidden = false; $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p><button onclick="location.reload()">Tentar de novo</button>`; } });
 }

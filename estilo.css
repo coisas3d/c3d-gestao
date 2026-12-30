@@ -149,6 +149,9 @@ a.botao.claro{background:#fff;border:1px solid #b9c1cb;color:var(--tinta)}
 .marcar{max-height:42vh;overflow:auto;border:1px solid var(--linha);border-radius:6px}
 .marcar label{display:grid;grid-template-columns:auto auto 1fr;gap:.7rem;align-items:center;padding:.45rem .7rem;font-weight:400;font-size:1rem;cursor:pointer}.marcar label+label{border-top:1px solid var(--linha)}
 .marcar input{width:22px;height:22px;min-height:0;margin:0;accent-color:var(--laranja)}.marcar .mini{width:40px;height:40px}
+.vitrine{margin-bottom:1rem}.vitrine .cats li{flex-wrap:wrap}.vitrine .cats li>span{flex:1 1 55%}
+.caixa{display:flex;align-items:center;gap:.6rem}.caixa input{width:22px;min-height:22px;height:22px;margin:0;accent-color:var(--laranja)}
+.da-loja{display:flex;flex-wrap:wrap;gap:.6rem;justify-content:space-between;align-items:center;padding:.8rem .9rem;border-radius:8px;background:var(--laranja-luz)}
 /* detalhes do produto */
 button.ver{min-height:38px;padding:.3rem .8rem;border:1px solid #b9c1cb;color:var(--tinta);font-weight:600;font-size:.875rem}.lista button.ver{width:11rem}button.ver:hover{border-color:var(--laranja-tx);color:var(--laranja-tx)}td button.ver{margin-top:.5rem}
 .lista button .mini{cursor:zoom-in}
@@ -233,7 +236,7 @@ html.simples{font-size:118%}html.simples body{font-size:1rem}html.simples nav a{
  .barra-pedido{position:fixed;left:0;right:0;bottom:var(--pe);z-index:6;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.6rem .9rem;background:var(--tinta);color:#fff;line-height:1.25}.barra-pedido strong{font-size:1.25rem}.barra-pedido .principal{min-height:50px;padding:.4rem 1.4rem;font-size:1.05rem}
  .venda[data-passo=produtos]:has(.barra-pedido:not(:empty)){padding-bottom:76px}body:has(.venda[data-passo=produtos] .barra-pedido:not(:empty)) #aviso{bottom:calc(var(--pe) + 88px)}
  body.no-pedido{--pe:0px}body.no-pedido nav{display:none}
- #f-venda .itens-pedido{order:-1}#mais-produtos{order:-2;justify-self:start}
+ #f-venda .itens-pedido{order:-1}.da-loja{order:-3}#mais-produtos{order:-2;justify-self:start}
  #f-venda .fecho{position:sticky;bottom:0;z-index:3;gap:.6rem;margin:0 -1rem -1rem;padding:.7rem 1rem calc(.8rem + env(safe-area-inset-bottom));background:#fff;border-top:1px solid var(--linha);border-radius:0 0 10px 10px;box-shadow:0 -6px 14px #14171c14}#f-venda .fecho .total{border:0;padding:0}#f-venda .fecho .total strong{font-size:1.6rem}
  html.simples #f-venda>fieldset:first-of-type{display:none}
  .topo{gap:.5rem}.topo h1{width:100%}

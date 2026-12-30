@@ -27,7 +27,9 @@ function mostrarAvisos(n) {
 setInterval(async () => {
   if (!token || document.hidden || $('#app').hidden) return;
   try {
-    const n = (await api('GET', '/avisos')).avisos;
+    const av = await api('GET', '/avisos'), n = av.avisos;
+    if ((av.loja || 0) > (E.loja || 0)) avisar('Chegou um pedido da vitrine. Veja em Vendas.');
+    if (!E.vendedor) { E.loja = av.loja; mostrarLoja(av.loja); }
     if (n > (E.avisos || 0)) avisar(E.vendedor ? 'Um orçamento ficou pronto. Veja em Orçar.' : 'Chegou uma solicitação de orçamento. Veja em Orçar.');
     E.avisos = n; mostrarAvisos(n);
   } catch { /* tenta de novo na próxima */ }

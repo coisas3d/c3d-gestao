@@ -94,6 +94,9 @@ const TABELAS = [
   `CREATE INDEX IF NOT EXISTS i_midias_produto ON midias (produto_id)`,
   // uma linha por movimento lançado na tela: reenviar o mesmo, depois de uma queda de internet, não soma de novo
   `CREATE TABLE IF NOT EXISTS movimento_chaves (chave TEXT PRIMARY KEY, criado_em TEXT NOT NULL)`,
+  // pedidos feitos pelos clientes na vitrine; só viram venda quando a gestão confirma
+  `CREATE TABLE IF NOT EXISTS pedidos_loja (id INTEGER PRIMARY KEY AUTOINCREMENT, chave TEXT NOT NULL UNIQUE, codigo TEXT NOT NULL UNIQUE, nome TEXT NOT NULL, whatsapp TEXT NOT NULL, observacao TEXT NOT NULL DEFAULT '', vendedor TEXT, itens TEXT NOT NULL, total_cent INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'novo', motivo TEXT, venda_id INTEGER, criado_em TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS envios_loja (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS acessos (vendedor TEXT PRIMARY KEY, codigo_hash TEXT NOT NULL UNIQUE, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS erros_senha (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_vendas_data ON vendas (data)`,
@@ -103,19 +106,23 @@ const TABELAS = [
 
 // Colunas criadas depois da primeira versão. Só acrescenta: nunca apaga dados.
 const COLUNAS_NOVAS = {
-  produtos: { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT', personalizado: 'INTEGER NOT NULL DEFAULT 0', categoria_id: 'INTEGER' },
+  produtos: { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT', personalizado: 'INTEGER NOT NULL DEFAULT 0', categoria_id: 'INTEGER', loja: 'INTEGER NOT NULL DEFAULT 1' }, // loja: aparece na vitrine
+  imagens: { capa: 'TEXT' }, // tamanho médio, para a vitrine
   // etapa: vazia = pronta entrega; fila, produzindo, pronto ou entregue = encomenda
   vendas: { motivo_bonificacao: 'TEXT', observacao: 'TEXT', aviso: 'TEXT', etapa: 'TEXT', entrega_prevista: 'TEXT', solicitacao_id: 'INTEGER' },
   // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
   venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 9; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 10; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
     if (v && v.versao >= VERSAO_BANCO) return;
   } catch (e) { if (!falhou(e, 'no such table')) throw e; }
-  await env.DB.batch(TABELAS.map((s) => env.DB.prepare(s)));
+  // cria só o que falta: o plano gratuito limita as consultas por acesso
+  const existe = new Set((await env.DB.prepare('SELECT name FROM sqlite_master').all()).results.map((x) => x.name));
+  const faltando = TABELAS.filter((s) => !existe.has(/IF NOT EXISTS (\w+)/.exec(s)[1]));
+  if (faltando.length) await env.DB.batch(faltando.map((s) => env.DB.prepare(s)));
   for (const [tabela, colunas] of Object.entries(COLUNAS_NOVAS)) {
     const { results } = await env.DB.prepare(`PRAGMA table_info(${tabela})`).all();
     const tem = new Set(results.map((c) => c.name));
@@ -140,6 +147,10 @@ const CABECALHOS = {
   'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
   'Access-Control-Max-Age': '86400',
   'Cache-Control': 'no-store',
+};
+const imagemHTTP = (dataUrl, guardar) => {
+  const [, mime, b64] = /^data:(image\/\w+);base64,(.+)$/.exec(dataUrl);
+  return new Response(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), { headers: { ...CABECALHOS, 'Content-Type': mime, 'Cache-Control': `public, max-age=${guardar}, immutable` } });
 };
 const json = (dados, status = 200) => new Response(JSON.stringify(dados), {
   status, headers: { ...CABECALHOS, 'Content-Type': 'application/json; charset=utf-8' },
@@ -275,6 +286,8 @@ async function excluirCategoria(env, id) { // os produtos ficam, só perdem a ca
   await env.DB.batch([env.DB.prepare('UPDATE produtos SET categoria_id = NULL WHERE categoria_id = ?').bind(id), env.DB.prepare('DELETE FROM categorias WHERE id = ?').bind(id)]);
   return { ok: true };
 }
+// c.loja: ausente = não mexe
+const comandosLoja = (env, codigo, c) => (c.loja === undefined ? [] : [env.DB.prepare('UPDATE produtos SET loja = ? WHERE codigo = ?').bind(c.loja ? 1 : 0, codigo)]);
 // c.imagem: ausente = não mexe, null = tira a foto, { imagem, mini } = troca a foto
 function comandosImagem(env, codigo, c) {
   if (c.imagem === undefined) return [];
@@ -282,8 +295,8 @@ function comandosImagem(env, codigo, c) {
     return [env.DB.prepare('DELETE FROM imagens WHERE produto_id = (SELECT id FROM produtos WHERE codigo = ?)').bind(codigo),
       env.DB.prepare('UPDATE produtos SET imagem_em = NULL WHERE codigo = ?').bind(codigo)];
   }
-  return [env.DB.prepare(`INSERT INTO imagens (produto_id, imagem, mini) SELECT id, ?, ? FROM produtos WHERE codigo = ?
-      ON CONFLICT (produto_id) DO UPDATE SET imagem = excluded.imagem, mini = excluded.mini`).bind(foto(c.imagem.imagem, 900000), foto(c.imagem.mini, 60000), codigo),
+  return [env.DB.prepare(`INSERT INTO imagens (produto_id, imagem, mini, capa) SELECT id, ?, ?, ? FROM produtos WHERE codigo = ?
+      ON CONFLICT (produto_id) DO UPDATE SET imagem = excluded.imagem, mini = excluded.mini, capa = excluded.capa`).bind(foto(c.imagem.imagem, 900000), foto(c.imagem.mini, 60000), c.imagem.capa ? foto(c.imagem.capa, 120000) : null, codigo),
     env.DB.prepare('UPDATE produtos SET imagem_em = ? WHERE codigo = ?').bind(agora(), codigo)];
 }
 const agora = () => new Date().toISOString();
@@ -291,7 +304,7 @@ const falhou = (e, trecho) => String(e && e.message).includes(trecho);
 
 // ---------- produtos ----------
 async function inicio(env) {
-  const [p, c, g, s, k, m] = await env.DB.batch([
+  const [p, c, g, s, k, m, l] = await env.DB.batch([
     env.DB.prepare(`SELECT p.*, EXISTS (SELECT 1 FROM venda_itens i WHERE i.produto_id = p.id) AS tem_venda,
       (SELECT COALESCE(SUM(i.a_produzir), 0) FROM venda_itens i JOIN vendas v ON v.id = i.venda_id WHERE i.produto_id = p.id AND v.status = 'ok') AS encomendadas,
       (SELECT COUNT(*) FROM midias x WHERE x.produto_id = p.id AND x.tipo = 'video' AND x.pronta = 1) AS videos
@@ -301,8 +314,9 @@ async function inicio(env) {
     contarAvisos(env, null),
     listarCategorias(env),
     env.DB.prepare('SELECT COALESCE(SUM(tamanho), 0) AS usado FROM midias'),
+    contarLoja(env),
   ]);
-  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null, avisos: s.results[0].n, teste: env.corte.ligado, categorias: k.results, espaco: { usado: m.results[0].usado, limite: ESPACO_MIDIAS } };
+  return { produtos: p.results, clientes: c.results.map((x) => x.cliente), vendedores: VENDEDORES, pagamentos: PAGAMENTOS, config: g.results[0] ? JSON.parse(g.results[0].dados) : null, avisos: s.results[0].n, teste: env.corte.ligado, categorias: k.results, espaco: { usado: m.results[0].usado, limite: ESPACO_MIDIAS }, loja: l.results[0].n };
 }
 // gestão: solicitações para analisar; vendedor: orçamentos dele que ficaram prontos
 const contarAvisos = (env, vendedor) => (vendedor
@@ -327,7 +341,7 @@ async function criarProduto(env, c) {
     cmds.push(env.DB.prepare(`INSERT INTO movimentos (produto_id, tipo, qtd, saldo, motivo, data, criado_em)
       SELECT id, 'entrada', ?, estoque, 'Estoque inicial', ?, ? FROM produtos WHERE codigo = ?`).bind(qtd, data, agora(), d[0]));
   }
-  cmds.push(...comandosCategoria(env, d[0], c), ...comandosImagem(env, d[0], c));
+  cmds.push(...comandosCategoria(env, d[0], c), ...comandosLoja(env, d[0], c), ...comandosImagem(env, d[0], c));
   try { await env.DB.batch(cmds); } catch (e) {
     if (falhou(e, 'UNIQUE')) throw new Erro(409, `Já existe um produto com o código ${d[0]}.`);
     throw e;
@@ -342,7 +356,7 @@ async function editarProduto(env, id, c) {
   if (c.personalizado && atual.estoque) throw new Erro(409, `Este produto tem ${atual.estoque} em estoque. Zere o saldo em Movimentar antes de marcar como personalizado.`);
   try {
     await env.DB.batch([env.DB.prepare('UPDATE produtos SET codigo=?, nome=?, custo_cent=?, venda_cent=?, minimo=?, altura=?, largura=?, espessura=?, personalizado=?, data_fim=? WHERE id=?').bind(...d, fim, id),
-      ...comandosCategoria(env, d[0], c), ...comandosImagem(env, d[0], c)]);
+      ...comandosCategoria(env, d[0], c), ...comandosLoja(env, d[0], c), ...comandosImagem(env, d[0], c)]);
   } catch (e) {
     if (falhou(e, 'UNIQUE')) throw new Erro(409, `Já existe um produto com o código ${d[0]}.`);
     throw e;
@@ -461,7 +475,7 @@ async function vendaPorChave(env, chave) {
   return v && { ok: true, id: v.id, total_cent: v.total_cent, etapa: v.etapa };
 }
 // ext: dados de uma solicitação aprovada { linhas, id, entrega }
-async function criarVenda(env, c, gestor, ext = null) {
+async function criarVenda(env, c, gestor, ext = null, extras = []) { // extras: comandos gravados junto com a venda
   const chave = texto(c.chave, 'chave', 64);
   const repetida = await vendaPorChave(env, chave); // reenvio por queda de internet
   if (repetida) return repetida;
@@ -529,6 +543,7 @@ async function criarVenda(env, c, gestor, ext = null) {
       .bind(`${cliente}: ${motivo}`, cliente, data, t, j, chave),
   ];
   if (ext) cmds.push(env.DB.prepare("UPDATE solicitacoes SET status = 'convertida', venda_id = (SELECT id FROM vendas WHERE chave = ?) WHERE id = ?").bind(chave, ext.id));
+  cmds.push(...extras);
   // O batch é uma transação: ou grava tudo, ou nada.
   try { await env.DB.batch(cmds); } catch (e) {
     if (falhou(e, 'CHECK')) throw new Erro(409, 'O estoque mudou agora há pouco e não é mais suficiente. Confira o pedido.');
@@ -778,6 +793,7 @@ async function apagarVenda(env, id) {
       env.DB.prepare('DELETE FROM movimentos WHERE venda_id = ?').bind(id),
       env.DB.prepare('DELETE FROM venda_itens WHERE venda_id = ?').bind(id),
       env.DB.prepare("UPDATE solicitacoes SET status = 'encerrada', motivo = 'O pedido era teste e foi apagado', venda_id = NULL WHERE venda_id = ?").bind(id),
+      env.DB.prepare("UPDATE pedidos_loja SET status = 'recusado', motivo = 'Pedido de teste', venda_id = NULL WHERE venda_id = ?").bind(id),
       env.DB.prepare('DELETE FROM vendas WHERE id = ?').bind(id),
     ]);
   } catch (e) {
@@ -797,6 +813,131 @@ async function apagarSolicitacao(env, id) {
   ]);
   return { ok: true };
 }
+// ---------- vitrine: parte pública (sem login) ----------
+// Só sai daqui o que o cliente pode ver: nada de custo, quantidade em estoque ou dados de outras pessoas.
+const NA_LOJA = "p.loja = 1 AND p.venda_cent > 0 AND (p.data_fim IS NULL OR p.data_fim > date('now', '-3 hours'))";
+const MAX_ENVIOS_LOJA = 10; // pedidos por IP, por hora
+const MAX_NOVOS_LOJA = 300; // pedidos esperando confirmação, para ninguém lotar o banco
+let vitrineGuardada = null; // evita reler o banco a cada visita
+async function vitrine(env) {
+  if (vitrineGuardada && Date.now() - vitrineGuardada.em < 20000) return vitrineGuardada.dados;
+  const [p, c] = await env.DB.batch([
+    env.DB.prepare(`SELECT p.id, p.codigo, p.nome, p.venda_cent, p.altura, p.largura, p.espessura, p.categoria_id, p.imagem_em, p.personalizado, (p.estoque > 0 AND p.personalizado = 0) AS pronta,
+      EXISTS (SELECT 1 FROM midias x WHERE x.produto_id = p.id AND x.tipo = 'video' AND x.pronta = 1) AS video FROM produtos p WHERE ${NA_LOJA} ORDER BY p.nome COLLATE NOCASE`),
+    env.DB.prepare(`SELECT id, nome FROM categorias WHERE id IN (SELECT categoria_id FROM produtos p WHERE ${NA_LOJA}) ORDER BY nome COLLATE NOCASE`),
+  ]);
+  const dados = { produtos: p.results, categorias: c.results };
+  vitrineGuardada = { em: Date.now(), dados };
+  return dados;
+}
+async function fotoLoja(env, id, inteira) {
+  const r = await env.DB.prepare(`SELECT ${inteira ? 'i.imagem' : 'COALESCE(i.capa, i.imagem)'} AS f FROM imagens i JOIN produtos p ON p.id = i.produto_id WHERE p.id = ? AND ${NA_LOJA}`).bind(id).first();
+  if (!r) throw new Erro(404, 'Foto não encontrada.');
+  return imagemHTTP(r.f, 2592000);
+}
+async function midiasLoja(env, id) {
+  return { midias: (await env.DB.prepare(`SELECT m.id, m.tipo, m.mime, m.tamanho, m.partes FROM midias m JOIN produtos p ON p.id = m.produto_id WHERE p.id = ? AND m.pronta = 1 AND ${NA_LOJA} ORDER BY m.tipo DESC, m.id`).bind(id).all()).results };
+}
+async function miniLoja(env, id) {
+  const r = await env.DB.prepare(`SELECT m.mini FROM midias m JOIN produtos p ON p.id = m.produto_id WHERE m.id = ? AND m.pronta = 1 AND ${NA_LOJA}`).bind(id).first();
+  if (!r) throw new Erro(404, 'Foto não encontrada.');
+  return imagemHTTP(r.mini, 2592000);
+}
+async function fotoExtraLoja(env, id) {
+  const { results } = await env.DB.prepare(`SELECT x.dados FROM midia_partes x JOIN midias m ON m.id = x.midia_id JOIN produtos p ON p.id = m.produto_id WHERE m.id = ? AND m.tipo = 'foto' AND m.pronta = 1 AND ${NA_LOJA} ORDER BY x.n`).bind(id).all();
+  if (!results.length) throw new Erro(404, 'Foto não encontrada.');
+  return imagemHTTP('data:image/jpeg;base64,' + results.map((x) => x.dados).join(''), 2592000); // cada parte é múltipla de 3 bytes: juntar o texto funciona
+}
+async function parteLoja(env, id, n) {
+  const r = await env.DB.prepare(`SELECT x.dados FROM midia_partes x JOIN midias m ON m.id = x.midia_id JOIN produtos p ON p.id = m.produto_id WHERE m.id = ? AND x.n = ? AND m.pronta = 1 AND ${NA_LOJA}`).bind(id, n).first();
+  if (!r) throw new Erro(404, 'Vídeo não encontrado.');
+  return r;
+}
+async function criarPedidoLoja(req, env, c) {
+  const chave = texto(c.chave, 'chave', 64);
+  const ja = () => env.DB.prepare('SELECT id, codigo FROM pedidos_loja WHERE chave = ?').bind(chave).first();
+  const antes = await ja();
+  if (antes) return antes; // reenvio por queda de internet
+  const ip = req.headers.get('CF-Connecting-IP') || 'local', corte = Date.now() - 36e5;
+  const [n, t] = await env.DB.batch([
+    env.DB.prepare('SELECT COUNT(*) AS n FROM envios_loja WHERE ip = ? AND quando > ?').bind(ip, corte),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM pedidos_loja WHERE status = 'novo'"),
+  ]);
+  if (n.results[0].n >= MAX_ENVIOS_LOJA || t.results[0].n >= MAX_NOVOS_LOJA) throw new Erro(429, 'Recebemos muitos pedidos agora. Chame a gente no WhatsApp.');
+  const nome = texto(c.nome, 'seu nome', 80);
+  let zap = String(c.whatsapp ?? '').replace(/\D/g, '');
+  if (/^55\d{10,11}$/.test(zap)) zap = zap.slice(2);
+  if (!/^[1-9][1-9]\d{8,9}$/.test(zap)) throw new Erro(400, 'Informe o WhatsApp com DDD, por exemplo (37) 99999-9999.');
+  const vendedor = VENDEDORES.find((v) => v.toLowerCase() === String(c.vendedor ?? '').toLowerCase()) || null;
+  if (!Array.isArray(c.itens) || !c.itens.length || c.itens.length > 40) throw new Erro(400, 'Escolha pelo menos um produto.');
+  const pedidos = new Map();
+  for (const i of c.itens) pedidos.set(inteiro(i?.id, 'Produto', 1), { qtd: inteiro(i.qtd, 'Quantidade', 1, 500), detalhe: texto(i.detalhe, 'Detalhe', 300, false) });
+  const ids = [...pedidos.keys()];
+  const { results } = await env.DB.prepare(`SELECT p.id, p.codigo, p.nome, p.venda_cent FROM produtos p WHERE ${NA_LOJA} AND p.id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+  if (results.length !== ids.length) throw new Erro(409, 'Um dos produtos saiu da vitrine. Confira o pedido e envie de novo.');
+  const itens = results.map((p) => ({ ...p, ...pedidos.get(p.id) })), total = itens.reduce((a, i) => a + i.venda_cent * i.qtd, 0);
+  if (total !== c.total_cent) throw new Erro(409, 'O preço de um produto mudou. Confira o pedido e envie de novo.');
+  try {
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM envios_loja WHERE quando <= ?').bind(corte),
+      env.DB.prepare('INSERT INTO envios_loja (ip, quando) VALUES (?, ?)').bind(ip, Date.now()),
+      env.DB.prepare('INSERT INTO pedidos_loja (chave, codigo, nome, whatsapp, observacao, vendedor, itens, total_cent, criado_em) VALUES (?,?,?,?,?,?,?,?,?)')
+        .bind(chave, hex(crypto.getRandomValues(new Uint8Array(12))), nome, zap, texto(c.observacao, 'Observação', 600, false), vendedor, JSON.stringify(itens), total, agora()),
+    ]);
+  } catch (e) { if (!falhou(e, 'UNIQUE')) throw e; }
+  return ja();
+}
+// acompanhamento: quem tem o código vê só este pedido, sem telefone
+async function verPedidoLoja(env, codigo) {
+  const r = await env.DB.prepare(`SELECT l.id, l.nome, l.itens, l.total_cent, l.status, l.motivo, l.criado_em, v.status AS venda, v.etapa, v.entrega_prevista, v.total_cent AS total_venda
+    FROM pedidos_loja l LEFT JOIN vendas v ON v.id = l.venda_id WHERE l.codigo = ?`).bind(codigo).first();
+  if (!r) throw new Erro(404, 'Pedido não encontrado.');
+  const situacao = r.status === 'novo' ? 'recebido' : r.status === 'recusado' ? 'recusado' : r.venda !== 'ok' ? 'cancelado' : r.etapa || 'confirmado';
+  return { numero: r.id, nome: r.nome.split(/\s+/)[0], criado_em: r.criado_em, situacao, motivo: r.status === 'recusado' ? r.motivo : null, entrega_prevista: situacao === 'entregue' ? null : r.entrega_prevista, total_cent: r.total_venda ?? r.total_cent,
+    itens: JSON.parse(r.itens).map((i) => ({ nome: i.nome, qtd: i.qtd, venda_cent: i.venda_cent, detalhe: i.detalhe })) };
+}
+async function rotaLoja(req, env, rota, corpo) {
+  let m;
+  if (rota === 'GET /loja') return vitrine(env);
+  if ((m = /^GET \/loja\/produtos\/(\d+)\/(capa|foto)$/.exec(rota))) return fotoLoja(env, +m[1], m[2] === 'foto');
+  if ((m = /^GET \/loja\/produtos\/(\d+)\/midias$/.exec(rota))) return midiasLoja(env, +m[1]);
+  if ((m = /^GET \/loja\/midias\/(\d+)\/mini$/.exec(rota))) return miniLoja(env, +m[1]);
+  if ((m = /^GET \/loja\/midias\/(\d+)\/foto$/.exec(rota))) return fotoExtraLoja(env, +m[1]);
+  if ((m = /^GET \/loja\/midias\/(\d+)\/partes\/(\d+)$/.exec(rota))) return parteLoja(env, +m[1], +m[2]);
+  if ((m = /^GET \/loja\/pedidos\/([0-9a-f]{24})$/.exec(rota))) return verPedidoLoja(env, m[1]);
+  if (rota === 'POST /loja/pedidos') return criarPedidoLoja(req, env, corpo);
+  throw new Erro(404, 'Endereço não encontrado.');
+}
+
+// ---------- vitrine: parte da gestão ----------
+const contarLoja = (env) => env.DB.prepare("SELECT COUNT(*) AS n FROM pedidos_loja WHERE status = 'novo'");
+async function listarPedidosLoja(env) { // os que esperam confirmação e os últimos 50
+  const { results } = await env.DB.prepare("SELECT * FROM pedidos_loja WHERE status = 'novo' OR id > (SELECT COALESCE(MAX(id), 0) - 50 FROM pedidos_loja) ORDER BY id DESC").all();
+  return { pedidos: results.map(({ chave, itens, ...p }) => ({ ...p, itens: JSON.parse(itens) })) };
+}
+async function confirmarPedidoLoja(env, c) {
+  if (env.corte.ligado) throw new Erro(409, 'Este pedido é de um cliente de verdade. Encerre o modo de teste para confirmar.');
+  const id = inteiro(c.loja_id, 'Pedido da vitrine', 1), chave = `loja-${id}`; // a chave fixa impede confirmar duas vezes
+  const p = await env.DB.prepare('SELECT status FROM pedidos_loja WHERE id = ?').bind(id).first();
+  if (!p) throw new Erro(404, 'Pedido da vitrine não encontrado.');
+  if (p.status === 'recusado') throw new Erro(409, 'Este pedido da vitrine já foi recusado.');
+  return criarVenda(env, { ...c, chave }, true, null, [env.DB.prepare("UPDATE pedidos_loja SET status = 'confirmado', venda_id = (SELECT id FROM vendas WHERE chave = ?) WHERE id = ?").bind(chave, id)]);
+}
+async function recusarPedidoLoja(env, id, c) {
+  const r = await env.DB.prepare("UPDATE pedidos_loja SET status = 'recusado', motivo = ? WHERE id = ? AND status = 'novo'").bind(texto(c.motivo, 'motivo', 200), id).run();
+  if (!r.meta.changes) throw new Erro(409, 'Este pedido já foi confirmado ou recusado.');
+  return { ok: true };
+}
+async function apagarPedidoLoja(env, id) {
+  const r = await env.DB.prepare("DELETE FROM pedidos_loja WHERE id = ? AND status = 'recusado'").bind(id).run();
+  if (!r.meta.changes) throw new Erro(409, 'Recuse o pedido antes de apagar.');
+  return { ok: true };
+}
+async function guardarCapa(env, id, c) {
+  await env.DB.prepare('UPDATE imagens SET capa = ? WHERE produto_id = ?').bind(foto(c.capa, 120000), id).run();
+  return { ok: true };
+}
+
 /* Modo de teste: enquanto ligado, só se mexe no que foi criado nele (id maior que o corte).
    Ao encerrar, tudo isso é apagado e o estoque volta ao que era. */
 async function lerCorte(env) {
@@ -838,7 +979,7 @@ function conferirModo(req, rota, corte) {
   }
   if (!corte.ligado) return;
   const m = /^\w+ \/(vendas|solicitacoes|orcamentos)\/(\d+)/.exec(rota);
-  if (/^\w+ \/(produtos|config|categorias|midias)/.test(rota)) throw new Erro(409, 'Encerre o modo de teste para mexer no cadastro de produtos, nas categorias ou nos parâmetros.');
+  if (/^\w+ \/(produtos|config|categorias|midias|pedidos-loja)/.test(rota)) throw new Erro(409, 'Encerre o modo de teste para mexer no cadastro de produtos, nas categorias, na vitrine ou nos parâmetros.');
   if (m && +m[2] <= corte[{ vendas: 'venda', solicitacoes: 'sol', orcamentos: 'orc' }[m[1]]]) throw new Erro(409, 'Este registro é de verdade. Encerre o modo de teste para mexer nele.');
 }
 
@@ -860,16 +1001,18 @@ async function rotear(req, ambiente) {
     if (!corpo || typeof corpo !== 'object') throw new Erro(400, 'Dados inválidos.');
   }
   if (rota === 'POST /entrar') return entrar(req, env, corpo);
+  if (/^\w+ \/loja(\/|$)/.test(rota)) return rotaLoja(req, env, rota, corpo);
   const quem = await exigirLogin(req, env);
   env = { DB: env.DB, APP_SENHA: env.APP_SENHA, corte: await lerCorte(env) };
   conferirModo(req, rota, env.corte);
+  if (req.method !== 'GET') vitrineGuardada = null;
   let m;
   if (rota === 'GET /minis') return listarMinis(env);
   if ((m = /^GET \/produtos\/(\d+)\/imagem$/.exec(rota))) return verImagem(env, +m[1]);
   if ((m = /^GET \/produtos\/(\d+)\/midias$/.exec(rota))) return listarMidias(env, +m[1]);
   if ((m = /^GET \/midias\/(\d+)\/partes\/(\d+)$/.exec(rota))) return lerParte(env, +m[1], +m[2]);
   const dono = quem.gestor ? null : quem.vendedor; // o acesso por link só alcança o que é dele
-  if (rota === 'GET /avisos') return { avisos: (await contarAvisos(env, dono).first()).n };
+  if (rota === 'GET /avisos') return { avisos: (await contarAvisos(env, dono).first()).n, ...(dono ? {} : { loja: (await contarLoja(env).first()).n }) };
   if (rota === 'GET /solicitacoes') return { solicitacoes: await listarSolicitacoes(env, dono) };
   if (rota === 'POST /solicitacoes') return criarSolicitacao(env, dono ? { ...corpo, vendedor: dono } : corpo);
   if ((m = /^GET \/solicitacoes\/(\d+)$/.exec(rota))) return umaSolicitacao(env, +m[1], dono);
@@ -905,7 +1048,11 @@ async function rotear(req, ambiente) {
   if ((m = /^POST \/midias\/(\d+)\/excluir$/.exec(rota))) return excluirMidia(env, +m[1]);
   if (rota === 'POST /movimentos') return movimentar(env, corpo);
   if (rota === 'GET /movimentos') return listarMovimentos(env, url.searchParams);
-  if (rota === 'POST /vendas') return criarVenda(env, corpo, true);
+  if (rota === 'POST /vendas') return corpo.loja_id === undefined ? criarVenda(env, corpo, true) : confirmarPedidoLoja(env, corpo);
+  if (rota === 'GET /pedidos-loja') return listarPedidosLoja(env);
+  if ((m = /^POST \/pedidos-loja\/(\d+)\/recusar$/.exec(rota))) return recusarPedidoLoja(env, +m[1], corpo);
+  if ((m = /^POST \/pedidos-loja\/(\d+)\/apagar$/.exec(rota))) return apagarPedidoLoja(env, +m[1]);
+  if ((m = /^PUT \/produtos\/(\d+)\/capa$/.exec(rota))) return guardarCapa(env, +m[1], corpo);
   if (rota === 'GET /vendas') return listarVendas(env, url.searchParams);
   if (rota === 'GET /producao') return listarProducao(env);
   if ((m = /^PUT \/vendas\/(\d+)\/producao$/.exec(rota))) return mudarProducao(env, +m[1], corpo);
@@ -922,7 +1069,7 @@ export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CABECALHOS });
     try {
-      const r = json(await rotear(req, env));
+      const d = await rotear(req, env), r = d instanceof Response ? d : json(d);
       // o conteúdo de uma parte nunca muda: o aparelho guarda e não gasta internet de novo
       if (req.method === 'GET' && /\/partes\/\d+$/.test(new URL(req.url).pathname)) r.headers.set('Cache-Control', 'private, max-age=2592000, immutable');
       return r;
