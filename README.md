@@ -27,7 +27,8 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 - **Encomendas:** produto personalizado, ou sem saldo, entra na fila de produção. O andamento e a data de entrega ficam em Vendas, abrindo o pedido.
 - **Bonificar:** na tela Vender, marca peças que saem de graça, com motivo. Só no acesso com senha. O controle fica em Vendas.
 - **Orçar:** calcula o preço da peça, gera a mensagem para o cliente e guarda os orçamentos. Os custos ficam em Parâmetros, no banco, e não neste repositório.
-- **Peças sob medida (em Orçar):** o vendedor solicita com fotos e medidas, a gestão responde com custo, preço e imagem, e o vendedor transforma em pedido de produção.
+- **Orçamentos salvos:** na lista da Calculadora, dá para editar, excluir ou usar como base.
+- **Peças sob medida (em Orçar):** o vendedor solicita com fotos e medidas, a gestão responde com custo, preço e imagem, e o vendedor transforma em pedido de produção. A gestão pode acrescentar peças, calcular cada uma na calculadora completa, vincular orçamentos já salvos e deixar fora peças pedidas.
 - **Vendas:** relatórios com filtros, e cancelamento de pedido (os itens voltam para o estoque).
 - **A receber:** ao concluir o pedido, informa se já foi pago ou a data combinada. Em Vendas, a lista A receber mostra o que falta, com filtro e o botão **Recebi**. Só a gestão marca o recebimento.
 - **Estoque:** cadastro, entradas, saídas, contagem e importação de CSV.

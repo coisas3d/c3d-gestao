@@ -110,10 +110,12 @@ const COLUNAS_NOVAS = {
   imagens: { capa: 'TEXT' }, // tamanho médio, para a vitrine
   // etapa: vazia = pronta entrega; fila, produzindo, pronto ou entregue = encomenda
   vendas: { motivo_bonificacao: 'TEXT', observacao: 'TEXT', aviso: 'TEXT', etapa: 'TEXT', entrega_prevista: 'TEXT', solicitacao_id: 'INTEGER', recebido_em: 'TEXT', vence: 'TEXT' }, // sem recebido_em = falta receber; vence: data combinada
+  // fora: pedida pelo vendedor, mas não entra no orçamento; acrescentada: incluída pela gestão; nome_pedido e qtd_pedida: como o vendedor mandou
+  solicitacao_itens: { orcamento_id: 'INTEGER', fora: 'INTEGER NOT NULL DEFAULT 0', acrescentada: 'INTEGER NOT NULL DEFAULT 0', nome_pedido: 'TEXT', qtd_pedida: 'INTEGER' },
   // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
   venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 11; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 12; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
@@ -687,12 +689,18 @@ async function listarSolicitacoes(env, vendedor = null, id = null) {
     const dona = sols.get(x.solicitacao_id);
     if (x.produto_id) { x.venda_cent = x.preco_catalogo; x.custo_cent = x.custo_catalogo; }
     delete x.preco_catalogo; delete x.custo_catalogo;
-    if (vendedor) { delete x.custo_cent; if (dona.status === 'nova' && !x.produto_id) x.venda_cent = null; } // rascunho de preço é só da gestão
+    if (vendedor) {
+      delete x.custo_cent; delete x.orcamento_id;
+      if (dona.status === 'nova' && !x.produto_id) { // o rascunho é só da gestão: até ela enviar, o vendedor vê o que pediu
+        if (x.acrescentada) continue;
+        x.venda_cent = null; x.fora = 0; x.nome = x.nome_pedido || x.nome; x.qtd = x.qtd_pedida || x.qtd;
+      }
+    }
     x.fotos = []; itens.set(x.id, x); dona.itens.push(x);
   }
   for (const x of f.results) {
     const it = itens.get(x.item_id);
-    if (!(vendedor && x.tipo === 'estimada' && sols.get(it.solicitacao_id).status === 'nova')) it.fotos.push(x);
+    if (it && !(vendedor && x.tipo === 'estimada' && sols.get(it.solicitacao_id).status === 'nova')) it.fotos.push(x);
   }
   return s.results;
 }
@@ -702,32 +710,94 @@ async function umaSolicitacao(env, id, vendedor) {
   return s;
 }
 // pronto: false guarda um rascunho (a solicitação volta para análise)
+const MAX_PECAS = 20;
+const abertaOuErro = (s) => { if (!['nova', 'respondida'].includes(s.status)) throw new Erro(409, 'Esta solicitação já foi encerrada ou virou pedido.'); return s; };
+const pecasDe = (s) => s.itens.filter((i) => !i.produto_id);
+// um comando só para todas as peças: o plano gratuito limita as consultas por acesso
+const COLS_PECA = ['nome', 'nome_pedido', 'qtd_pedida', 'qtd', 'custo_cent', 'venda_cent', 'altura', 'largura', 'espessura', 'orcamento_id', 'fora'];
+const gravarPecas = (env, l) => env.DB.prepare(`UPDATE solicitacao_itens SET ${COLS_PECA.map((k) => `${k} = json_extract(j.value, '$.${k}')`).join(', ')} FROM json_each(?) j WHERE solicitacao_itens.id = json_extract(j.value, '$.id')`)
+  .bind(JSON.stringify(l.map((i) => Object.fromEntries(['id', ...COLS_PECA].map((k) => [k, i[k] ?? null])))));
+const voltarAnalise = (env, id) => env.DB.prepare("UPDATE solicitacoes SET status = 'nova' WHERE id = ? AND status = 'respondida'").bind(id);
 async function responderSolicitacao(env, id, c) {
-  const s = await umaSolicitacao(env, id, null);
-  if (!['nova', 'respondida'].includes(s.status)) throw new Erro(409, 'Esta solicitação já foi encerrada ou virou pedido.');
-  const cmds = [], pecas = new Map(s.itens.filter((i) => !i.produto_id).map((i) => [i.id, i]));
-  if (!Array.isArray(c.itens) || c.itens.length > 5) throw new Erro(400, 'Dados inválidos.');
+  const s = abertaOuErro(await umaSolicitacao(env, id, null));
+  const cmds = [], pecas = new Map(pecasDe(s).map((i) => [i.id, i])), mudou = [], semFoto = [];
+  if (!Array.isArray(c.itens) || c.itens.length > MAX_PECAS) throw new Erro(400, 'Dados inválidos.');
   for (const n of c.itens) {
     const i = pecas.get(n.id);
     if (!i) throw new Erro(400, 'Peça não encontrada nesta solicitação.');
     const v = (k, f) => { if (n[k] !== undefined) i[k] = n[k] === null ? null : f(n[k]); };
-    v('custo_cent', (x) => inteiro(x, 'Custo', 0)); v('venda_cent', (x) => inteiro(x, 'Preço', 0));
-    v('altura', (x) => medida(x, 'Altura')); v('largura', (x) => medida(x, 'Largura')); v('espessura', (x) => medida(x, 'Profundidade'));
-    cmds.push(env.DB.prepare('UPDATE solicitacao_itens SET custo_cent = ?, venda_cent = ?, altura = ?, largura = ?, espessura = ? WHERE id = ?').bind(i.custo_cent, i.venda_cent, i.altura, i.largura, i.espessura, i.id));
-    if (n.imagem !== undefined) cmds.push(env.DB.prepare("DELETE FROM solicitacao_fotos WHERE item_id = ? AND tipo = 'estimada'").bind(i.id));
+    if (!i.orcamento_id) { // com orçamento vinculado, quem manda é o orçamento
+      v('custo_cent', (x) => inteiro(x, 'Custo', 0)); v('venda_cent', (x) => inteiro(x, 'Preço', 0));
+      v('altura', (x) => medida(x, 'Altura')); v('largura', (x) => medida(x, 'Largura')); v('espessura', (x) => medida(x, 'Profundidade'));
+      mudou.push(i);
+    }
+    if (n.imagem !== undefined) semFoto.push(i.id);
     if (n.imagem) cmds.push(env.DB.prepare("INSERT INTO solicitacao_fotos (item_id, tipo, imagem, mini) VALUES (?, 'estimada', ?, ?)").bind(i.id, foto(n.imagem.imagem, 900000), foto(n.imagem.mini, 60000)));
   }
+  if (semFoto.length) cmds.unshift(env.DB.prepare("DELETE FROM solicitacao_fotos WHERE tipo = 'estimada' AND item_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(semFoto)));
+  if (mudou.length) cmds.push(gravarPecas(env, mudou));
   const validade = c.validade === undefined ? s.validade : c.validade && dataValida(c.validade);
   const entrega = c.entrega_prevista === undefined ? s.entrega_prevista : c.entrega_prevista && dataValida(c.entrega_prevista);
   const recado = c.recado === undefined ? s.recado : texto(c.recado, 'Recado', 1000, false);
   if (c.pronto) {
-    for (const i of pecas.values()) if (!i.venda_cent || i.custo_cent === null) throw new Erro(400, `Preencha o custo e o preço de "${i.nome}".`);
+    if (s.itens.every((i) => i.fora)) throw new Erro(400, 'Inclua pelo menos uma peça no orçamento.');
+    for (const i of pecas.values()) if (!i.fora && (!i.venda_cent || i.custo_cent === null)) throw new Erro(400, `Preencha o custo e o preço de "${i.nome}", ou toque em "Deixar fora".`);
     if (!validade) throw new Erro(400, 'Informe até quando o orçamento vale.');
   }
   cmds.push(env.DB.prepare("UPDATE solicitacoes SET status = ?, validade = ?, entrega_prevista = ?, recado = ? WHERE id = ? AND status IN ('nova', 'respondida')").bind(c.pronto ? 'respondida' : 'nova', validade || null, entrega || null, recado || null, id));
   await env.DB.batch(cmds);
   return { ok: true };
 }
+// o orçamento guarda as medidas como foram digitadas ("12,5")
+const medidaDigitada = (v) => { const n = Number(String(v ?? '').trim().replace(',', '.')); return n > 0 && n <= 10000 ? n : null; };
+function levarOrcamento(i, o) { // a peça da solicitação passa a ter o que está no orçamento
+  const d = typeof o.dados === 'string' ? JSON.parse(o.dados) : o.dados || {}, m = ['altura', 'largura', 'espessura'].map((k) => medidaDigitada(d[k]));
+  if (m.some(Boolean)) [i.altura, i.largura, i.espessura] = m;
+  if (i.id && !i.acrescentada) { i.nome_pedido ??= i.nome; i.qtd_pedida ??= i.qtd; }
+  return Object.assign(i, { nome: o.descricao, qtd: o.qtd, custo_cent: o.custo_cent, venda_cent: o.unit_cent, orcamento_id: o.id, fora: 0 });
+}
+/* Mudanças nas peças enquanto a gestão analisa:
+   vincular { orcamentos: [{ id, item }] } (sem item entra como peça nova), desvincular, fora, incluir e retirar { item } */
+async function mudarPecas(env, id, c) {
+  const s = abertaOuErro(await umaSolicitacao(env, id, null)), pecas = pecasDe(s), cmds = [];
+  if (c.acao === 'vincular') {
+    const l = lista(c.orcamentos, 'Orçamentos', 1, MAX_PECAS), ids = l.map((x) => inteiro(x?.id, 'Orçamento', 1));
+    if (new Set(ids).size !== ids.length) throw new Erro(400, 'O mesmo orçamento foi escolhido duas vezes.');
+    const alvos = l.map((x) => x.item).filter(Boolean);
+    if (new Set(alvos).size !== alvos.length) throw new Erro(400, 'Dois orçamentos foram para a mesma peça. Escolha uma peça para cada um.');
+    const { results } = await env.DB.prepare(`SELECT o.*, (SELECT i.solicitacao_id FROM solicitacao_itens i JOIN solicitacoes x ON x.id = i.solicitacao_id WHERE i.orcamento_id = o.id AND x.status <> 'encerrada') AS outra
+      FROM orcamentos o WHERE o.id > ? AND o.id IN (SELECT value FROM json_each(?))`).bind(env.corte.orc, JSON.stringify(ids)).all();
+    const mudou = [], novas = [];
+    for (const x of l) {
+      const o = results.find((r) => r.id === x.id);
+      if (!o) throw new Erro(404, 'Orçamento não encontrado. Atualize a tela.');
+      if (o.outra === id) continue; // reenvio por queda de internet
+      if (o.outra) throw new Erro(409, `O orçamento nº ${o.id} já está na solicitação nº ${o.outra}.`);
+      if (!x.item) { novas.push(levarOrcamento({}, o)); continue; }
+      const i = pecas.find((p) => p.id === x.item);
+      if (!i) throw new Erro(400, 'Peça não encontrada nesta solicitação.');
+      if (i.orcamento_id) throw new Erro(409, `"${i.nome}" já tem um orçamento vinculado.`);
+      mudou.push(levarOrcamento(i, o));
+    }
+    if (pecas.length + novas.length > MAX_PECAS) throw new Erro(400, `Cada solicitação aceita até ${MAX_PECAS} peças.`);
+    if (mudou.length) cmds.push(gravarPecas(env, mudou));
+    if (novas.length) cmds.push(novasPecas(env, id, novas));
+  } else {
+    const i = pecas.find((p) => p.id === c.item);
+    if (!i) throw new Erro(404, 'Peça não encontrada nesta solicitação.');
+    if (c.acao === 'retirar') { // só o que a gestão acrescentou; o orçamento continua na lista
+      if (!i.acrescentada) throw new Erro(409, 'Esta peça foi pedida pelo vendedor. Use "Deixar fora".');
+      cmds.push(env.DB.prepare('DELETE FROM solicitacao_fotos WHERE item_id = ?').bind(i.id), env.DB.prepare('DELETE FROM solicitacao_itens WHERE id = ?').bind(i.id));
+    } else if (c.acao === 'desvincular') cmds.push(gravarPecas(env, [Object.assign(i, { orcamento_id: null, custo_cent: null, venda_cent: null, nome: i.nome_pedido || i.nome, qtd: i.qtd_pedida || i.qtd })]));
+    else cmds.push(gravarPecas(env, [Object.assign(i, { fora: escolha(c.acao, ['fora', 'incluir'], 'o que fazer com a peça') === 'fora' ? 1 : 0 })]));
+  }
+  // o vendedor só vê a mudança quando a gestão enviar de novo
+  if (cmds.length) await env.DB.batch([...cmds, voltarAnalise(env, id)]);
+  return umaSolicitacao(env, id, null);
+}
+const novasPecas = (env, id, l) => env.DB.prepare(`INSERT INTO solicitacao_itens (solicitacao_id, ordem, nome, qtd, custo_cent, venda_cent, altura, largura, espessura, orcamento_id, acrescentada)
+  SELECT ?, (SELECT COALESCE(MAX(ordem), -1) + 1 FROM solicitacao_itens WHERE solicitacao_id = ? AND produto_id IS NULL) + j.key, ${['nome', 'qtd', 'custo_cent', 'venda_cent', 'altura', 'largura', 'espessura', 'orcamento_id'].map((k) => `json_extract(j.value, '$.${k}')`).join(', ')}, 1 FROM json_each(?) j`)
+  .bind(id, id, JSON.stringify(l));
 async function converterSolicitacao(env, id, c, quem) {
   const s = await umaSolicitacao(env, id, null), chave = `solicitacao-${id}`;
   if (!quem.gestor && s.vendedor !== quem.vendedor) throw new Erro(404, 'Solicitação não encontrada.');
@@ -737,7 +807,7 @@ async function converterSolicitacao(env, id, c, quem) {
   return criarVenda(env, {
     chave, vendedor: s.vendedor, cliente: s.cliente, data: c.data, pagamento: c.pagamento, observacao: c.observacao, total_cent: c.total_cent, a_produzir: c.a_produzir, a_receber: c.a_receber, vence: c.vence,
     itens: s.itens.filter((i) => i.produto_id).map((i) => ({ produto_id: i.produto_id, qtd: i.qtd })),
-  }, quem.gestor, { id, entrega: s.entrega_prevista, linhas: s.itens.filter((i) => !i.produto_id).map((i) => ({ nome: i.nome, q: i.qtd, venda: i.venda_cent, custo: i.custo_cent })) });
+  }, quem.gestor, { id, entrega: s.entrega_prevista, linhas: pecasDe(s).filter((i) => !i.fora).map((i) => ({ nome: i.nome, q: i.qtd, venda: i.venda_cent, custo: i.custo_cent })) });
 }
 async function encerrarSolicitacao(env, id, c, vendedor) {
   const r = await env.DB.prepare("UPDATE solicitacoes SET status = 'encerrada', motivo = ? WHERE id = ? AND status IN ('nova', 'respondida') AND (? IS NULL OR vendedor = ?)")
@@ -776,23 +846,54 @@ async function salvarConfig(env, c) {
   await env.DB.prepare('INSERT INTO config (id, dados) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET dados = excluded.dados').bind(JSON.stringify(dados)).run();
   return { ok: true };
 }
-async function criarOrcamento(env, c) {
-  const chave = texto(c.chave, 'chave', 64);
+function camposOrcamento(c) {
   const dados = JSON.stringify(c.dados ?? {});
   if (dados.length > 20000) throw new Erro(400, 'Orçamento muito grande.');
-  await env.DB.prepare(`INSERT INTO orcamentos (chave, data, validade, vendedor, cliente, descricao, qtd, unit_cent, custo_cent, dados, criado_em)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (chave) DO NOTHING`).bind(chave, dataValida(c.data), dataValida(c.validade),
-    escolha(c.vendedor, VENDEDORES, 'vendedor'), texto(c.cliente, 'nome do cliente', 120), texto(c.descricao, 'nome da peça', 120),
-    inteiro(c.qtd, 'Quantidade', 1, 100000), inteiro(c.unit_cent, 'Preço', 1), inteiro(c.custo_cent, 'Custo', 0), dados, agora()).run();
-  return { ok: true, id: (await env.DB.prepare('SELECT id FROM orcamentos WHERE chave = ?').bind(chave).first()).id };
+  return { validade: dataValida(c.validade), vendedor: escolha(c.vendedor, VENDEDORES, 'vendedor'), cliente: texto(c.cliente, 'nome do cliente', 120), descricao: texto(c.descricao, 'nome da peça', 120),
+    qtd: inteiro(c.qtd, 'Quantidade', 1, 100000), unit_cent: inteiro(c.unit_cent, 'Preço', 1), custo_cent: inteiro(c.custo_cent, 'Custo', 0), dados };
+}
+// c.solicitacao { id, item }: já entra na solicitação do vendedor, na peça pedida ou como peça nova
+async function criarOrcamento(env, c) {
+  const chave = texto(c.chave, 'chave', 64), o = camposOrcamento(c), alvo = c.solicitacao;
+  if (alvo) { // confere antes de gravar, para não sobrar orçamento solto
+    const i = pecasDe(abertaOuErro(await umaSolicitacao(env, inteiro(alvo.id, 'Solicitação', 1), null)));
+    if (alvo.item && !i.some((p) => p.id === alvo.item)) throw new Erro(404, 'Esta peça não está mais na solicitação.');
+    if (!alvo.item && i.length >= MAX_PECAS) throw new Erro(400, `Cada solicitação aceita até ${MAX_PECAS} peças.`);
+  }
+  await env.DB.prepare(`INSERT INTO orcamentos (chave, data, ${Object.keys(o).join(', ')}, criado_em) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (chave) DO NOTHING`)
+    .bind(chave, dataValida(c.data), ...Object.values(o), agora()).run();
+  const { id } = await env.DB.prepare('SELECT id FROM orcamentos WHERE chave = ?').bind(chave).first();
+  if (alvo) await mudarPecas(env, alvo.id, { acao: 'vincular', orcamentos: [{ id, item: alvo.item || null }] });
+  return { ok: true, id };
 }
 async function listarOrcamentos(env) {
-  const r = await env.DB.prepare('SELECT * FROM orcamentos WHERE id > ? ORDER BY id DESC LIMIT 500').bind(env.corte.orc).all();
+  const r = await env.DB.prepare(`SELECT o.*, v.sid AS solicitacao_id, v.aberta AS solicitacao_aberta FROM orcamentos o
+    LEFT JOIN (SELECT i.orcamento_id, MAX(s.id) AS sid, MAX(s.status IN ('nova', 'respondida')) AS aberta FROM solicitacao_itens i JOIN solicitacoes s ON s.id = i.solicitacao_id
+      WHERE i.orcamento_id IS NOT NULL AND s.status <> 'encerrada' GROUP BY i.orcamento_id) v ON v.orcamento_id = o.id WHERE o.id > ? ORDER BY o.id DESC LIMIT 500`).bind(env.corte.orc).all();
   return { orcamentos: r.results.map(({ chave, dados, ...o }) => ({ ...o, dados: JSON.parse(dados) })) };
 }
 async function mudarOrcamento(env, id, c) {
+  if (c.descricao !== undefined) return editarOrcamento(env, id, c);
   const r = await env.DB.prepare('UPDATE orcamentos SET status = ? WHERE id = ?').bind(escolha(c.status, ['aberto', 'aprovado', 'recusado'], 'situação'), id).run();
   if (!r.meta.changes) throw new Erro(404, 'Orçamento não encontrado.');
+  return { ok: true };
+}
+async function editarOrcamento(env, id, c) {
+  const o = camposOrcamento(c);
+  if (!await env.DB.prepare('SELECT 1 AS n FROM orcamentos WHERE id = ?').bind(id).first()) throw new Erro(404, 'Este orçamento foi excluído.');
+  // a peça da solicitação acompanha, enquanto ela não virou pedido
+  const { results } = await env.DB.prepare("SELECT i.* FROM solicitacao_itens i JOIN solicitacoes s ON s.id = i.solicitacao_id WHERE i.orcamento_id = ? AND s.status IN ('nova', 'respondida')").bind(id).all();
+  const cmds = [env.DB.prepare(`UPDATE orcamentos SET ${Object.keys(o).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).bind(...Object.values(o), id)];
+  if (results.length) cmds.push(gravarPecas(env, results.map((i) => { const { fora } = i; return Object.assign(levarOrcamento(i, { ...o, id }), { fora }); })));
+  await env.DB.batch(cmds);
+  return { ok: true, id };
+}
+async function excluirOrcamento(env, id) { // na solicitação, a peça fica com o custo e o preço que já tinha
+  const [, r] = await env.DB.batch([
+    env.DB.prepare('UPDATE solicitacao_itens SET orcamento_id = NULL WHERE orcamento_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM orcamentos WHERE id = ?').bind(id),
+  ]);
+  if (!r.meta.changes) throw new Erro(404, 'Este orçamento já foi excluído.');
   return { ok: true };
 }
 
@@ -1076,10 +1177,12 @@ async function rotear(req, ambiente) {
   if ((m = /^PUT \/vendas\/(\d+)\/producao$/.exec(rota))) return mudarProducao(env, +m[1], corpo);
   if ((m = /^POST \/vendas\/(\d+)\/cancelar$/.exec(rota))) return cancelarVenda(env, +m[1], corpo);
   if ((m = /^PUT \/solicitacoes\/(\d+)\/resposta$/.exec(rota))) return responderSolicitacao(env, +m[1], corpo);
+  if ((m = /^PUT \/solicitacoes\/(\d+)\/pecas$/.exec(rota))) return mudarPecas(env, +m[1], corpo);
   if (rota === 'PUT /config') return salvarConfig(env, corpo);
   if (rota === 'GET /orcamentos') return listarOrcamentos(env);
   if (rota === 'POST /orcamentos') return criarOrcamento(env, corpo);
   if ((m = /^PUT \/orcamentos\/(\d+)$/.exec(rota))) return mudarOrcamento(env, +m[1], corpo);
+  if ((m = /^POST \/orcamentos\/(\d+)\/excluir$/.exec(rota))) return excluirOrcamento(env, +m[1]);
   throw new Erro(404, 'Endereço não encontrado.');
 }
 

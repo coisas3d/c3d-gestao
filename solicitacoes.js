@@ -9,7 +9,8 @@ const SITUACOES = { nova: 'Aguardando análise', respondida: 'Orçamento pronto'
 const solVencida = (s) => s.status === 'respondida' && s.validade < hoje();
 const situacaoSol = (s) => (solVencida(s) ? 'Validade vencida' : s.status === 'convertida' ? `Virou o pedido nº ${s.venda_id}` : SITUACOES[s.status]);
 const classeSol = (s) => (solVencida(s) || s.status === 'nova' ? 'fila' : s.status === 'respondida' || s.status === 'convertida' ? 'pronto' : '');
-const totalSol = (s) => soma(s.itens, (i) => (i.venda_cent || 0) * i.qtd);
+const noOrcamento = (s) => s.itens.filter((i) => !i.fora); // as deixadas de fora continuam guardadas
+const totalSol = (s) => soma(noOrcamento(s), (i) => (i.venda_cent || 0) * i.qtd);
 
 function telaOrcamentos() { if (E.vendedor || abaOrcar === 'solicitacoes') telaSolicitacoes(); else telaOrcar(); }
 const abas = () => (E.vendedor ? '' : `<div class="abas" role="group" aria-label="Tipo de orçamento">${[['calculadora', 'Calculadora'], ['solicitacoes', `Peças sob medida${E.avisos ? ` (${E.avisos})` : ''}`]].map(([v, n]) => `<button type="button" data-aba="${v}" aria-pressed="${abaOrcar === v}">${n}</button>`).join('')}</div>`);
@@ -134,8 +135,8 @@ function desenharLista() {
   const l = [...solicitacoes].sort((x, y) => peso(x) - peso(y) || y.id - x.id);
   $('#lista-sol').innerHTML = `<h2>${E.vendedor ? 'Minhas solicitações' : 'Solicitações recebidas'}</h2>` + tabela(['', 'Solicitação', 'Situação', ''], l.map((s) => {
     const ft = s.itens.flatMap((i) => i.fotos), c = ft.find((x) => x.tipo === 'estimada') || ft[0], prazo = s.itens.map((i) => i.necessaria_em).filter(Boolean).sort()[0];
-    return `<tr><td class="cf">${c ? `<img class="mini" src="${esc(c.mini)}" alt="">` : '<span class="mini"></span>'}</td><td><b>${esc(s.cliente)}</b><br><span class="pequeno">${s.itens.map((i) => `${i.qtd} × ${esc(i.nome)}`).join(', ')}</span><br><span class="fraco pequeno">Nº ${s.id} · ${dataBR(s.data)}${E.vendedor ? '' : ` · ${esc(s.vendedor)}`}</span></td>
-      <td><span class="etapa ${classeSol(s)}">${situacaoSol(s)}</span>${s.status === 'respondida' ? `<br><b class="num">${reais(totalSol(s))}</b>` : s.status === 'nova' && prazo ? `<br><span class="pequeno">Precisa até ${dataBR(prazo)}</span>` : ''}</td><td class="n"><button data-sol="${s.id}">${!E.vendedor && s.status === 'nova' ? 'Analisar' : 'Ver'}</button></td></tr>`;
+    return `<tr><td class="cf">${c ? `<img class="mini" src="${esc(c.mini)}" alt="">` : '<span class="mini"></span>'}</td><td><b>${esc(s.cliente)}</b><br><span class="pequeno">${noOrcamento(s).map((i) => `${i.qtd} × ${esc(i.nome)}`).join(', ')}</span><br><span class="fraco pequeno">Nº ${s.id} · ${dataBR(s.data)}${E.vendedor ? '' : ` · ${esc(s.vendedor)}`}</span></td>
+      <td><span class="etapa ${classeSol(s)}">${situacaoSol(s)}</span>${s.status === 'respondida' ? `<br><b class="num">${reais(totalSol(s))}</b>` : s.status === 'nova' && prazo ? `<br><span class="pequeno">Precisa até ${dataBR(prazo)}</span>` : ''}${!E.vendedor && s.status === 'nova' && noOrcamento(s).some((i) => !i.produto_id && i.venda_cent) ? `<br><span class="pequeno">${noOrcamento(s).filter((i) => i.venda_cent).length} de ${noOrcamento(s).length} com preço</span>` : ''}</td><td class="n"><button data-sol="${s.id}">${!E.vendedor && s.status === 'nova' ? 'Analisar' : 'Ver'}</button></td></tr>`;
   }), 'Nenhuma solicitação ainda.');
 }
 
@@ -157,23 +158,26 @@ const tiraFotos = (i, tipo, tit) => { const l = i.fotos.filter((x) => x.tipo ===
 // ---------- ver, responder e transformar em pedido ----------
 async function verSolicitacao(id) {
   let s; try { s = await api('GET', `/solicitacoes/${id}`); } catch (e) { avisar(e.message); return; }
-  const pecas = s.itens.filter((i) => !i.produto_id), cat = s.itens.filter((i) => i.produto_id), aberta = s.status === 'nova' || s.status === 'respondida', analisar = aberta && !E.vendedor;
+  const pecas = noOrcamento(s).filter((i) => !i.produto_id), fora = s.itens.filter((i) => i.fora), cat = s.itens.filter((i) => i.produto_id), aberta = s.status === 'nova' || s.status === 'respondida', analisar = aberta && !E.vendedor;
   const val = new Date(); val.setDate(val.getDate() + configAtual().validade_dias);
   const bloco = (i) => `<div class="peca pilha" data-item="${i.id}"><h3 style="margin:0">${i.qtd} × ${esc(i.nome)}</h3>
-    <dl><dt>${analisar ? 'Tamanho pedido' : 'Tamanho'}</dt><dd>${tamanho(i)}</dd><dt>Cor</dt><dd>${CORES[i.cor]}${i.cor_detalhe ? `: ${esc(i.cor_detalhe)}` : ''}</dd><dt>Cliente precisa em</dt><dd>${dataBR(i.necessaria_em)}</dd>
-    ${!analisar && i.venda_cent ? `<dt>Preço por peça</dt><dd><b>${reais(i.venda_cent)}</b></dd>` : ''}${!analisar && !E.vendedor && i.custo_cent !== null ? `<dt>Custo por peça</dt><dd>${reais(i.custo_cent)}</dd>` : ''}</dl>
+    <dl>${analisar && i.nome_pedido && (i.nome_pedido !== i.nome || i.qtd_pedida !== i.qtd) ? `<dt>Pedida como</dt><dd>${i.qtd_pedida} × ${esc(i.nome_pedido)}</dd>` : ''}${detalhesPeca(i, analisar && !i.orcamento_id ? 'Tamanho pedido' : 'Tamanho')}
+    ${(!analisar || i.orcamento_id) && i.venda_cent ? `<dt>Preço por peça</dt><dd><b>${reais(i.venda_cent)}</b></dd>` : ''}${(!analisar || i.orcamento_id) && !E.vendedor && i.custo_cent !== null ? `<dt>Custo por peça</dt><dd>${reais(i.custo_cent)}</dd>` : ''}</dl>
     ${i.observacao ? `<p class="obs"><b>Detalhes:</b> ${esc(i.observacao)}</p>` : ''}${tiraFotos(i, 'referencia', 'Fotos de referência')}${tiraFotos(i, 'estimada', 'Imagem estimada da peça')}
-    ${analisar ? `<fieldset><legend>Tamanho final (mm)</legend><div class="grade tres"><label>Altura <input data-r="altura" inputmode="decimal" value="${medida(i.altura)}"></label><label>Largura <input data-r="largura" inputmode="decimal" value="${medida(i.largura)}"></label><label>Profundidade <input data-r="espessura" inputmode="decimal" value="${medida(i.espessura)}"></label></div></fieldset>
+    ${analisar && !i.orcamento_id ? `<fieldset><legend>Tamanho final (mm)</legend><div class="grade tres"><label>Altura <input data-r="altura" inputmode="decimal" value="${medida(i.altura)}"></label><label>Largura <input data-r="largura" inputmode="decimal" value="${medida(i.largura)}"></label><label>Profundidade <input data-r="espessura" inputmode="decimal" value="${medida(i.espessura)}"></label></div></fieldset>
       <div class="grade"><label>Custo por peça (R$) <input data-r="custo" inputmode="decimal" value="${i.custo_cent === null ? '' : decimal(i.custo_cent)}"></label><label>Preço por peça (R$) <input data-r="venda" inputmode="decimal" value="${i.venda_cent === null ? '' : decimal(i.venda_cent)}"></label></div>
-      <button type="button" data-calc="${i.id}">Calcular na calculadora</button><label>Imagem estimada (opcional) <input type="file" accept="image/*" data-r="imagem"></label>` : ''}</div>`;
-  const msg = `Olá, ${s.cliente}! Aqui é ${s.vendedor}, da Coisas 3D.\n\nSeu orçamento ficou pronto:\n${s.itens.map((i) => `${i.qtd} × ${i.nome}${tamanho(i) ? ` (${tamanhoExtenso(i)})` : ''}: ${reais((i.venda_cent || 0) * i.qtd)}`).join('\n')}\nTotal: ${reais(totalSol(s))}\n${s.entrega_prevista ? `Entrega prevista: ${dataBR(s.entrega_prevista)}\n` : ''}\nVálido até ${s.validade ? dataBR(s.validade) : ''}. Posso confirmar?`;
+` : ''}${analisar ? `<div class="grade"><button type="button" data-calc="${i.id}">${i.orcamento_id ? 'Editar na calculadora' : 'Calcular na calculadora'}</button>${i.orcamento_id && !i.acrescentada ? `<button type="button" data-peca="desvincular" data-id="${i.id}">Desvincular orçamento nº ${i.orcamento_id}</button>` : ''}${i.acrescentada ? `<button type="button" data-peca="retirar" data-id="${i.id}">Retirar da solicitação</button>` : `<button type="button" data-peca="fora" data-id="${i.id}">Deixar fora</button>`}</div>
+      <label>Imagem estimada (opcional) <input type="file" accept="image/*" data-r="imagem"></label>` : ''}</div>`;
+  const msg = `Olá, ${s.cliente}! Aqui é ${s.vendedor}, da Coisas 3D.\n\nSeu orçamento ficou pronto:\n${noOrcamento(s).map((i) => `${i.qtd} × ${i.nome}${tamanho(i) ? ` (${tamanhoExtenso(i)})` : ''}: ${reais((i.venda_cent || 0) * i.qtd)}`).join('\n')}\nTotal: ${reais(totalSol(s))}\n${s.entrega_prevista ? `Entrega prevista: ${dataBR(s.entrega_prevista)}\n` : ''}\nVálido até ${s.validade ? dataBR(s.validade) : ''}. Posso confirmar?`;
   const pronta = s.status === 'respondida' && !solVencida(s);
   const f = janela(`<h2>Solicitação nº ${s.id}</h2><p style="margin:0"><span class="etapa ${classeSol(s)}">${situacaoSol(s)}</span></p>
     <dl><dt>Cliente</dt><dd>${esc(s.cliente)}</dd><dt>Vendedor</dt><dd>${esc(s.vendedor)}</dd><dt>Pedida em</dt><dd>${dataBR(s.data)}</dd>${!analisar && s.entrega_prevista ? `<dt>Entrega prevista</dt><dd>${dataBR(s.entrega_prevista)}</dd>` : ''}${!analisar && s.validade ? `<dt>Válido até</dt><dd>${dataBR(s.validade)}</dd>` : ''}</dl>
     ${s.observacao ? `<p class="obs"><b>Observação:</b> ${esc(s.observacao)}</p>` : ''}${s.motivo ? `<p class="obs"><b>Encerrada porque:</b> ${esc(s.motivo)}</p>` : ''}${!analisar && s.recado ? `<p class="obs"><b>Recado do Jellison:</b> ${esc(s.recado)}</p>` : ''}
     ${pecas.map(bloco).join('')}
+    ${fora.length ? `<div><b class="pequeno">${analisar ? 'Pedidas pelo vendedor, fora do orçamento' : 'Peças pedidas que não entraram'}</b><ul class="cats">${fora.map((i) => `<li><span>${i.qtd} × ${esc(i.nome)}</span>${analisar ? `<button type="button" data-peca="incluir" data-id="${i.id}">Voltar a incluir</button>` : ''}</li>`).join('')}</ul></div>` : ''}
+    ${analisar ? '<div class="grade"><button type="button" id="outra-peca">+ Orçar outra peça</button><button type="button" id="vincular">Vincular orçamentos prontos</button></div>' : ''}
     ${cat.length ? `<div><b class="pequeno">Produtos do catálogo</b><table><tbody>${cat.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}</td><td class="n">${i.venda_cent ? reais(i.venda_cent * i.qtd) : 'Indisponível'}</td></tr>`).join('')}</tbody></table></div>` : ''}
-    ${s.status === 'respondida' ? `<div class="total"><span>Total</span><strong class="num">${reais(totalSol(s))}</strong></div>` : ''}
+    ${s.status === 'respondida' || (analisar && totalSol(s)) ? `<div class="total"><span>${s.status === 'respondida' ? 'Total' : 'Total até agora'}</span><strong class="num">${reais(totalSol(s))}</strong></div>` : ''}
     ${analisar ? `<div class="grade"><label>Entrega prevista <input type="date" name="entrega" value="${s.entrega_prevista || ''}"></label><label>Orçamento vale até <input type="date" name="validade" min="${hoje()}" value="${s.validade && s.validade >= hoje() ? s.validade : iso(val)}"></label></div>
       <label>Recado para o vendedor (opcional) <textarea name="recado" rows="2" maxlength="1000">${esc(s.recado)}</textarea></label>` : ''}
     ${pronta ? `<div class="grade"><a class="botao claro" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar ao cliente no WhatsApp</a><button type="button" class="principal" id="converter">Transformar em pedido</button></div>` : ''}
@@ -194,33 +198,107 @@ async function verSolicitacao(id) {
   if (pronta) $('#converter', f).onclick = () => { $('#dlg').close(); converter(s); };
   $$('[data-calc]', f).forEach((b) => tentar(`[data-calc="${b.dataset.calc}"]`, async () => {
     await responder(f, s.id, false); // guarda o que já foi digitado
-    const i = pecas.find((x) => x.id === +b.dataset.calc);
-    orc = { ...orcNovo(), cliente: s.cliente, vendedor: s.vendedor, descricao: i.nome, qtd: String(i.qtd), ...Object.fromEntries(['altura', 'largura', 'espessura'].map((k) => [k, $(`[data-item="${i.id}"] [data-r=${k}]`, f).value])), sol: { id: s.id, item: i.id } };
-    abaOrcar = 'calculadora'; $('#dlg').close(); scrollTo(0, 0); navegar();
+    $('#dlg').close(); await orcarPeca(s.id, +b.dataset.calc);
   }));
+  $$('[data-peca]', f).forEach((b) => tentar(`[data-peca][data-id="${b.dataset.id}"][data-peca="${b.dataset.peca}"]`, async () => {
+    await responder(f, s.id, false);
+    await api('PUT', `/solicitacoes/${s.id}/pecas`, { acao: b.dataset.peca, item: +b.dataset.id });
+    const y = $('#dlg').scrollTop; $('#dlg').close(); navegar(); await verSolicitacao(s.id); $('#dlg').scrollTop = y;
+  }));
+  tentar('#outra-peca', async () => { await responder(f, s.id, false); $('#dlg').close(); await orcarPeca(s.id, null); });
+  tentar('#vincular', async () => { await responder(f, s.id, false); const l = (await api('GET', '/orcamentos')).orcamentos; $('#dlg').close(); vincular(s, l); });
 }
 async function responder(f, id, pronto) {
   const itens = [];
   for (const d of $$('[data-item]', f)) {
     const v = (k) => $(`[data-r=${k}]`, d).value, dinheiro = (k, n) => (v(k).trim() ? lerDinheiro(v(k), n) : null), arq = $('[data-r=imagem]', d).files[0];
+    if (!$('[data-r=custo]', d)) { if (arq) itens.push({ id: +d.dataset.item, imagem: await prepararFoto(arq) }); continue; } // o orçamento vinculado já tem os valores
     itens.push({ id: +d.dataset.item, custo_cent: dinheiro('custo', 'Custo'), venda_cent: dinheiro('venda', 'Preço'), altura: lerMedida(v('altura'), 'Altura'), largura: lerMedida(v('largura'), 'Largura'), espessura: lerMedida(v('espessura'), 'Profundidade'), ...(arq ? { imagem: await prepararFoto(arq) } : {}) });
   }
   if (pronto && itens.some((i) => i.venda_cent < i.custo_cent) && !f.dataset.ciente) { f.dataset.ciente = '1'; throw new Error('Atenção: há preço menor que o custo. Se é isso mesmo, clique de novo.'); }
   await api('PUT', `/solicitacoes/${id}/resposta`, { itens, pronto, entrega_prevista: f.entrega.value || null, validade: f.validade.value || null, recado: f.recado.value }, 90000);
 }
-// chamado pela calculadora: leva custo e preço de volta para a solicitação
-async function usarNaSolicitacao(custo_cent, venda_cent) {
-  const { id, item } = orc.sol;
-  await api('PUT', `/solicitacoes/${id}/resposta`, { itens: [{ id: item, custo_cent, venda_cent }], pronto: false });
-  orc = orcNovo(); abaOrcar = 'solicitacoes'; scrollTo(0, 0);
-  await navegar(); verSolicitacao(id);
+const detalhesPeca = (i, rotulo) => `${tamanho(i) ? `<dt>${rotulo}</dt><dd>${tamanho(i)}</dd>` : ''}${i.cor ? `<dt>Cor</dt><dd>${CORES[i.cor]}${i.cor_detalhe ? `: ${esc(i.cor_detalhe)}` : ''}</dd>` : ''}${i.necessaria_em ? `<dt>Cliente precisa em</dt><dd>${dataBR(i.necessaria_em)}</dd>` : ''}`;
+
+// ---------- a calculadora dentro da solicitação ----------
+// Cada peça calculada vira um orçamento salvo, já ligado à solicitação.
+const rascunhos = new Map(); // o que foi digitado em cada peça e ainda não foi guardado
+const chaveRasc = (id, item) => `${id}-${item || 'nova'}`;
+async function orcarPeca(id, item) { // item vazio = peça que o vendedor não pediu
+  const s = await api('GET', `/solicitacoes/${id}`), i = s.itens.find((x) => x.id === item), rasc = rascunhos.get(chaveRasc(id, item));
+  if (rasc) orc = rasc;
+  else if (i?.orcamento_id) {
+    const o = (await api('GET', '/orcamentos')).orcamentos.find((x) => x.id === i.orcamento_id);
+    if (!o) throw new Error('O orçamento desta peça não foi encontrado. Atualize a tela.');
+    abaOrcar = 'calculadora'; abrirEdicaoSol(o);
+  } else orc = { ...orcNovo(), descricao: i?.nome || '', qtd: String(i?.qtd || 1), ...Object.fromEntries(['altura', 'largura', 'espessura'].map((k) => [k, medida(i?.[k])])), entrega: s.entrega_prevista && s.entrega_prevista >= hoje() ? s.entrega_prevista : '' };
+  Object.assign(orc, { cliente: s.cliente, vendedor: s.vendedor, sol: { id, item: i ? i.id : null, s, chave: orc.sol?.chave || crypto.randomUUID() } });
+  abaOrcar = 'calculadora'; scrollTo(0, 0); await navegar();
+}
+function abrirEdicaoSol(o) { orc = { ...orcNovo(), ...structuredClone(o.dados), descricao: o.descricao, qtd: String(o.qtd), sol: undefined, ed: { id: o.id, unit_cent: o.unit_cent, validade: o.validade, entrega: o.dados.entrega } }; }
+function faixaSol() {
+  const { s, item } = orc.sol, pecas = noOrcamento(s).filter((i) => !i.produto_id), i = pecas.find((x) => x.id === item);
+  return `<section class="cartao pilha" id="faixa-sol"><div class="topo" style="margin:0"><h2 style="margin:0 auto 0 0">Solicitação nº ${s.id}, ${esc(s.cliente)}</h2><button type="button" id="voltar-sol">Voltar à solicitação</button></div>
+    <div class="pecas-sol" role="group" aria-label="Peças da solicitação">${pecas.map((p) => `<button type="button" data-ir="${p.id}" aria-pressed="${p.id === item}"><b>${p.qtd} × ${esc(p.nome)}</b><span class="${p.venda_cent ? '' : 'zero'}">${p.venda_cent ? reais(p.venda_cent) : 'Falta orçar'}</span></button>`).join('')}<button type="button" data-ir="" aria-pressed="${!item}"><b>+ Outra peça</b><span>Acrescentar</span></button></div>
+    ${i ? `${detalhesPeca(i, 'Tamanho') ? `<dl>${detalhesPeca(i, 'Tamanho')}</dl>` : ''}${i.observacao ? `<p class="obs"><b>Detalhes:</b> ${esc(i.observacao)}</p>` : ''}${tiraFotos(i, 'referencia', 'Fotos de referência')}` : '<p class="fraco" style="margin:0">Peça nova: preencha o nome e calcule. Ela entra nesta solicitação.</p>'}${s.observacao ? `<p class="obs"><b>Observação do vendedor:</b> ${esc(s.observacao)}</p>` : ''}</section>`;
+}
+const botoesSol = () => '<button class="principal" id="guardar-sol">Guardar esta peça</button><button type="button" id="guardar-outra">Guardar e acrescentar outra</button>';
+function ligarSol() {
+  const { id, item, s, chave } = orc.sol, erro = $('#painel .erro');
+  $('#f-orc [name=cliente]').closest('label').hidden = true; // cliente e vendedor são os da solicitação
+  const ir = async (fn) => { try { await fn(); } catch (e) { erro.textContent = e.message; } };
+  const guardarRasc = () => rascunhos.set(chaveRasc(id, item), orc);
+  const voltar = async () => { orc = orcNovo(); abaOrcar = 'solicitacoes'; scrollTo(0, 0); await navegar(); await verSolicitacao(id); };
+  $('#voltar-sol').onclick = () => ir(async () => { guardarRasc(); await voltar(); });
+  $('.pecas-sol').onclick = (ev) => { const b = ev.target.closest('[data-ir]'); if (b && b.getAttribute('aria-pressed') !== 'true') ir(async () => { guardarRasc(); await orcarPeca(id, +b.dataset.ir || null); }); };
+  const guardar = async (outra) => {
+    const r = conferirOrc(); if (!r) return;
+    orc.descricao = orc.descricao.trim();
+    if (!orc.descricao) { erro.textContent = 'Informe o nome da peça.'; return; }
+    const bs = $$('#painel button, .pecas-sol button'); bs.forEach((b) => { b.disabled = true; });
+    try {
+      const val = new Date(); val.setDate(val.getDate() + configAtual().validade_dias);
+      const validade = [s.validade, orc.ed?.validade].find((v) => v && v >= hoje()) || iso(val), corpo = corpoOrc(r, validade);
+      if (orc.ed) await api('PUT', `/orcamentos/${orc.ed.id}`, corpo);
+      else await api('POST', '/orcamentos', { chave, data: hoje(), ...corpo, solicitacao: { id, item } });
+      rascunhos.delete(chaveRasc(id, item));
+      const nova = await api('GET', `/solicitacoes/${id}`), falta = noOrcamento(nova).find((i) => !i.produto_id && !i.venda_cent);
+      avisar(`"${orc.descricao}" guardada na solicitação.`);
+      orc = orcNovo();
+      if (outra) await orcarPeca(id, null); else if (falta) await orcarPeca(id, falta.id); else await voltar();
+    } catch (e) { erro.textContent = e.message; bs.forEach((b) => { b.disabled = false; }); }
+  };
+  $('#guardar-sol').onclick = () => guardar(false); $('#guardar-outra').onclick = () => guardar(true);
+}
+
+// ---------- vincular orçamentos já salvos ----------
+// "Alifer", "Aliffer" e "Allifer" contam como o mesmo cliente
+const nomeSimples = (n) => semAcento(n.trim().split(/\s+/)[0]).replace(/(.)\1+/g, '$1');
+function vincular(s, l) {
+  const livres = l.filter((o) => !o.solicitacao_id && o.status !== 'recusado'), dele = (o) => nomeSimples(o.cliente) === nomeSimples(s.cliente);
+  livres.sort((a, b) => dele(b) - dele(a) || b.id - a.id);
+  const pecas = s.itens.filter((i) => !i.produto_id && !i.orcamento_id && !i.fora);
+  const f = janela(`<h2>Vincular orçamentos à solicitação nº ${s.id}</h2><p style="margin:0">Marque os orçamentos feitos para <b>${esc(s.cliente)}</b>. Cada um entra como uma peça, com o custo e o preço já calculados.</p>
+    ${livres.length ? `<label>Buscar <input type="search" name="busca" placeholder="Cliente, peça ou número"></label><ul class="cats vincular">${livres.map((o) => `<li data-busca="${esc(semAcento(`${o.id} ${o.cliente} ${o.descricao}`))}"><label class="escolhe"><input type="checkbox" value="${o.id}"><span><b>${o.qtd} × ${esc(o.descricao)}</b><br><span class="pequeno fraco">Nº ${o.id} · ${esc(o.cliente)} · ${dataBR(o.data)}</span></span><b class="num">${reais(o.unit_cent * o.qtd)}</b></label>
+      ${pecas.length ? `<label class="entra" hidden>Entra como <select><option value="">Peça nova</option>${pecas.map((p, k) => `<option value="${p.id}">No lugar de: ${p.qtd} × ${esc(p.nome)}${pecas.length > 1 ? ` (peça ${k + 1})` : ''}</option>`).join('')}</select></label>` : ''}</li>`).join('')}</ul>` : '<p class="vazio">Não há orçamentos livres para vincular.</p>'}
+    <p class="erro" role="alert"></p><div class="acoes"><button type="button" id="volta-sol">Voltar</button>${livres.length ? '<button class="principal">Vincular</button>' : ''}</div>`, async (f) => {
+    const orcs = $$('li', f).filter((li) => $('input', li).checked).map((li) => ({ id: +$('input', li).value, item: +$('select', li)?.value || null }));
+    if (!orcs.length) throw new Error('Marque pelo menos um orçamento.');
+    await api('PUT', `/solicitacoes/${s.id}/pecas`, { acao: 'vincular', orcamentos: orcs });
+    avisar(orcs.length > 1 ? `${orcs.length} orçamentos vinculados.` : 'Orçamento vinculado.'); navegar(); setTimeout(() => verSolicitacao(s.id)); // abre depois que esta janela fechar
+  });
+  $('#volta-sol', f).onclick = () => { $('#dlg').close(); verSolicitacao(s.id); };
+  f.oninput = (ev) => {
+    if (ev.target.type === 'checkbox') { const e = $('.entra', ev.target.closest('li')); if (e) e.hidden = !ev.target.checked; }
+    if (ev.target.name === 'busca') { const t = semAcento(ev.target.value.trim()); $$('li', f).forEach((li) => { li.hidden = !li.dataset.busca.includes(t) && !$('input', li).checked; }); }
+  };
 }
 function converter(s) {
-  const pecas = s.itens.filter((i) => !i.produto_id), cat = new Map();
+  const pecas = noOrcamento(s).filter((i) => !i.produto_id), cat = new Map();
   for (const i of s.itens) if (i.produto_id) cat.set(i.produto_id, (cat.get(i.produto_id) || 0) + i.qtd);
   const falta = () => [...cat].map(([id, q]) => { const p = E.produtos.find((x) => x.id === id); return p ? faltam(p, q) : 0; });
   const f = janela(`<h2>Transformar em pedido?</h2><dl><dt>Cliente</dt><dd>${esc(s.cliente)}</dd><dt>Vendedor</dt><dd>${esc(s.vendedor)}</dd><dt>Entrega prevista</dt><dd>${s.entrega_prevista ? dataBR(s.entrega_prevista) : 'A definir'}</dd></dl>
-    <table><tbody>${s.itens.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}</td><td class="n">${reais((i.venda_cent || 0) * i.qtd)}</td></tr>`).join('')}</tbody></table><div class="total"><span>Total</span><strong class="num" id="tot-sol">${reais(totalSol(s))}</strong></div>
+    <table><tbody>${noOrcamento(s).map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}</td><td class="n">${reais((i.venda_cent || 0) * i.qtd)}</td></tr>`).join('')}</tbody></table><div class="total"><span>Total</span><strong class="num" id="tot-sol">${reais(totalSol(s))}</strong></div>
     <fieldset><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, '')}</fieldset>${camposReceber()}<label>Observação (opcional) <textarea name="observacao" rows="2" maxlength="1000">${esc(s.observacao)}</textarea></label>
     <div class="alerta-prod">${AVISO}</div>${acoes('Sim, confirmar')}`, async (f) => {
     const pagamento = $('[name=pagamento]:checked', f)?.value; if (!pagamento) throw new Error('Escolha a forma de pagamento.');

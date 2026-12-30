@@ -47,9 +47,9 @@ async function telaOrcar() {
   const cfg = configAtual(), tela = $('#tela');
   tela.onclick = null;
   if (!orc.vendedor) orc.vendedor = pedido.vendedor;
-  tela.innerHTML = `<div class="topo"><h1>Orçar</h1><button id="limpar">Limpar</button><button id="par">Parâmetros</button></div>${abas()}
+  tela.innerHTML = `<div class="topo"><h1>Orçar</h1>${orc.sol || orc.ed ? '' : '<button id="limpar">Limpar</button>'}<button id="par">Parâmetros</button></div>${abas()}
   ${E.config ? '' : '<p class="alerta-calc">Antes de calcular, preencha os valores em <b>Parâmetros</b>.</p>'}
-  ${orc.sol ? `<p class="alerta-calc">Calculando <b>${esc(orc.descricao)}</b>, da solicitação nº ${orc.sol.id}.</p>` : ''}
+  ${orc.sol ? faixaSol() : orc.ed ? faixaEdicao() : ''}
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   <div class="venda"><form id="f-orc" class="cartao pilha" novalidate>
     <label>Nome do cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(orc.cliente)}"></label>
@@ -70,11 +70,11 @@ async function telaOrcar() {
   </form>
   <section class="cartao pilha preco" id="painel"><div><span class="fraco">Preço sugerido por peça</span><div class="valor num" id="sug"></div></div>
     <label>Preço combinado por peça (opcional) <input id="combinado" inputmode="decimal" placeholder="Igual ao sugerido" value="${esc(orc.combinado)}"></label>
-    <p class="alerta" id="alerta" role="status"></p>
+    <p class="alerta" id="alerta" role="status"></p>${orc.ed ? '<p class="alerta-calc" id="antes" role="status"></p>' : ''}
     <div class="total"><span id="tot-r"></span><strong class="num" id="tot"></strong></div>
     <details id="custos" open><summary>Detalhamento de custos</summary><div id="det"></div></details>
-    <p class="erro" role="alert"></p>${orc.sol ? '<button class="principal" id="usar-sol">Usar este preço na solicitação</button>' : '<button class="principal" id="salvar">Salvar orçamento</button>'}</section></div>
-  <section class="cartao" style="margin-top:1rem"><div class="topo"><h2 style="margin:0 auto 0 0">Orçamentos</h2></div>
+    <p class="erro" role="alert"></p>${orc.sol ? botoesSol() : orc.ed ? '<button class="principal" id="salvar">Salvar alterações</button><button type="button" id="largar">Sair sem salvar</button>' : '<button class="principal" id="salvar">Salvar orçamento</button>'}</section></div>
+  <section class="cartao" style="margin-top:1rem" ${orc.sol ? 'hidden' : ''}><div class="topo"><h2 style="margin:0 auto 0 0">Orçamentos</h2></div>
     <form id="filtros" class="grade"><label>Buscar <input name="busca" type="search" placeholder="Cliente, peça ou número"></label><label>Situação <select name="status"><option value="">Todos</option><option value="aberto">Abertos</option><option value="aprovado">Aprovados</option><option value="recusado">Recusados</option></select></label></form>
     <div id="res"><p class="vazio">Carregando...</p></div></section>`;
   const f = $('#f-orc');
@@ -96,17 +96,12 @@ async function telaOrcar() {
     orc.insumos.push({ nome: cfg.insumos[0].nome, q: '1' }); linhasOrc(); mostrarPreco();
   };
   $('#combinado').oninput = (ev) => { orc.combinado = ev.target.value; mostrarPreco(); };
-  $('#limpar').onclick = () => { const v = orc.vendedor; orc = orcNovo(); orc.vendedor = v; telaOrcar(); };
+  if ($('#limpar')) $('#limpar').onclick = () => { const v = orc.vendedor; orc = orcNovo(); orc.vendedor = v; telaOrcar(); };
   $('#par').onclick = () => parametros(cfg);
-  if (!orc.sol) $('#salvar').onclick = salvarOrcamento;
-  else $('#usar-sol').onclick = async (ev) => {
-    const r = calcular(orc, configAtual()), erro = $('#painel .erro');
-    if (!r.valido || !(r.preco > 0)) { erro.textContent = 'Informe o peso ou o tempo de impressão, só com números.'; return; }
-    ev.target.disabled = true;
-    try { await usarNaSolicitacao(Math.round(r.custo * 100), r.preco); } catch (e) { erro.textContent = e.message; ev.target.disabled = false; }
-  };
+  if (orc.sol) ligarSol(); else $('#salvar').onclick = salvarOrcamento;
+  if (!orc.sol && orc.ed) $('#largar').onclick = () => { const v = orc.vendedor; orc = orcNovo(); orc.vendedor = v; telaOrcar(); };
   $('#filtros').onsubmit = (ev) => ev.preventDefault(); $('#filtros').oninput = mostrarOrcamentos;
-  $('#res').onclick = (ev) => { const b = ev.target.closest('[data-orc]'); if (b) verOrcamento(orcamentos.find((o) => o.id === +b.dataset.orc)); };
+  $('#res').onclick = (ev) => { const b = ev.target.closest('[data-orc],[data-edorc]'); if (!b) return; const o = orcamentos.find((x) => x.id === +(b.dataset.orc || b.dataset.edorc)); if (b.dataset.orc) verOrcamento(o); else abrirEdicao(o); };
   linhasOrc(); mostrarPreco();
   const alvo = $('#res');
   try { orcamentos = (await api('GET', '/orcamentos')).orcamentos; if (alvo.isConnected) mostrarOrcamentos(); } catch (e) { if (alvo.isConnected) alvo.innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
@@ -130,6 +125,7 @@ function mostrarPreco() {
   $('#tot').textContent = ok && r.qtd >= 1 ? reais(r.preco * Math.floor(r.qtd)) : 'R$ --';
   $('#alerta').textContent = !ok ? (pronto ? 'Preço combinado inválido.' : '') : r.preco < r.minimo ? `Prejuízo: o mínimo para não perder dinheiro é ${reais(r.minimo)} por peça.` : r.preco < r.sugerido ? 'Abaixo do sugerido, mas ainda com lucro.' : '';
   $('#painel .erro').textContent = '';
+  if (orc.ed) $('#antes').textContent = ok && r.preco !== orc.ed.unit_cent ? `Estava salvo por ${reais(orc.ed.unit_cent)} por peça.` : '';
   const L = (n, v) => `<tr><td>${n}</td><td class="n">${v}</td></tr>`, c = (x) => reais(Math.round(x * 100));
   $('#det').innerHTML = !ok ? '<p class="fraco">Informe o peso ou o tempo.</p>' : `<table><tbody>${L(cfg.filamentos.length === 1 ? `Material (${reais(cfg.filamentos[0].kg / 10)}/g)` : 'Material', c(r.material))}${L(`Máquina (${reais(cfg.hora_maquina * 100)}/h)`, c(r.maquina))}${r.manual ? L('Trabalho manual', c(r.manual)) : ''}${r.insumos ? L('Embalagem e insumos', c(r.insumos)) : ''}${r.falha ? L('Reserva para falhas', c(r.falha)) : ''}
     ${L('<b>Custo por peça</b>', `<b>${c(r.custo)}</b>`)}${L(`Taxas (${esc(r.canal.nome)})`, reais(Math.round(r.taxas)))}${L('<b>Lucro por peça</b>', `<b>${reais(Math.round(r.ganho))}</b>`)}${L('Lucro sobre o preço', pct(r.ganho / r.preco))}${r.qtd > 1 ? L('Lucro total', reais(Math.round(r.ganho * r.qtd))) : ''}${L('Preço mínimo sem prejuízo', reais(r.minimo))}</tbody></table>
@@ -137,25 +133,36 @@ function mostrarPreco() {
 }
 
 // ---------- salvar e acompanhar ----------
-function salvarOrcamento() {
+// confere o que foi digitado; devolve o cálculo ou mostra o erro
+function conferirOrc() {
   const r = calcular(orc, configAtual()), erro = $('#painel .erro');
   erro.textContent = !r.valido ? 'Informe o peso ou o tempo de impressão, só com números.' : !(r.preco > 0) ? 'Preço combinado inválido.' : !(Number.isInteger(r.qtd) && r.qtd > 0) ? 'Quantidade inválida.' : '';
-  if (erro.textContent) return;
-  try { for (const [k, n] of [['altura', 'Altura'], ['largura', 'Largura'], ['espessura', 'Profundidade']]) lerMedida(orc[k], n); } catch (e) { erro.textContent = e.message; return; }
-  if (orc.entrega && orc.entrega < hoje()) { erro.textContent = 'A data prevista para entrega já passou.'; return; }
+  if (erro.textContent) return null;
+  try { for (const [k, n] of [['altura', 'Altura'], ['largura', 'Largura'], ['espessura', 'Profundidade']]) lerMedida(orc[k], n); } catch (e) { erro.textContent = e.message; return null; }
+  if (orc.entrega && orc.entrega < hoje() && orc.entrega !== orc.ed?.entrega) { erro.textContent = 'A data prevista para entrega já passou.'; return null; }
+  return r;
+}
+// o que vai para o servidor, sem o que só interessa à tela
+function corpoOrc(r, validade) {
+  const { sol, ed, ...dados } = orc;
+  return { validade, vendedor: orc.vendedor, cliente: orc.cliente, descricao: orc.descricao, qtd: r.qtd, unit_cent: r.preco, custo_cent: Math.round(r.custo * 100), dados };
+}
+function salvarOrcamento() {
+  const r = conferirOrc(), ed = orc.ed; if (!r) return;
   const val = new Date(); val.setDate(val.getDate() + configAtual().validade_dias);
   const chave = crypto.randomUUID();
-  janela(`<h2>Salvar orçamento</h2><div class="total" style="border:0;padding:0"><span>${r.qtd} × ${reais(r.preco)}</span><strong class="num">${reais(r.preco * r.qtd)}</strong></div>
-    ${r.preco < r.minimo ? `<p class="erro">Atenção: este preço dá prejuízo.</p>` : ''}
+  janela(`<h2>${ed ? `Salvar alterações no nº ${ed.id}?` : 'Salvar orçamento'}</h2><div class="total" style="border:0;padding:0"><span>${r.qtd} × ${reais(r.preco)}</span><strong class="num">${reais(r.preco * r.qtd)}</strong></div>
+    ${r.preco < r.minimo ? `<p class="erro">Atenção: este preço dá prejuízo.</p>` : ''}${ed?.sol ? `<p class="alerta-calc">Este orçamento está na solicitação nº ${ed.sol}. O preço muda lá também, e o vendedor vê o valor novo se ela já foi enviada.</p>` : ''}
     <label>Nome da peça <input name="descricao" maxlength="120" required value="${esc(orc.descricao)}"></label><label>Nome do cliente <input name="cliente" list="clientes" maxlength="120" required autocomplete="off" value="${esc(orc.cliente)}"></label>
-    <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedores, orc.vendedor)}</fieldset><label>Válido até <input type="date" name="validade" min="${hoje()}" value="${iso(val)}" required></label>
+    <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedores, orc.vendedor)}</fieldset><label>Válido até <input type="date" name="validade" min="${hoje()}" value="${ed && ed.validade >= hoje() ? ed.validade : iso(val)}" required></label>
     ${acoes('Salvar')}`, async (f) => {
     const vendedor = $('[name=vendedor]:checked', f)?.value;
     if (!vendedor) throw new Error('Escolha o vendedor.');
     Object.assign(orc, { descricao: f.descricao.value.trim(), cliente: f.cliente.value.trim(), vendedor });
-    const s = await api('POST', '/orcamentos', { chave, data: hoje(), validade: f.validade.value, vendedor, cliente: orc.cliente, descricao: orc.descricao, qtd: r.qtd, unit_cent: r.preco, custo_cent: Math.round(r.custo * 100), dados: orc });
+    const corpo = corpoOrc(r, f.validade.value);
+    const s = ed ? await api('PUT', `/orcamentos/${ed.id}`, corpo) : await api('POST', '/orcamentos', { chave, data: hoje(), ...corpo });
     orc = orcNovo(); orc.vendedor = vendedor;
-    avisar(`Orçamento nº ${s.id} salvo.`);
+    avisar(`Orçamento nº ${s.id} ${ed ? 'atualizado' : 'salvo'}.`);
     await telaOrcar();
     const o = orcamentos.find((x) => x.id === s.id);
     if (o) setTimeout(() => verOrcamento(o)); // abre depois que esta janela fechar
@@ -166,7 +173,7 @@ const situacao = (o) => (venceu(o) ? 'Vencido' : { aberto: 'Aberto', aprovado: '
 function mostrarOrcamentos() {
   const f = $('#filtros'), t = semAcento(f.busca.value.trim());
   const l = orcamentos.filter((o) => (!f.status.value || o.status === f.status.value) && (!t || semAcento(`${o.id} ${o.cliente} ${o.descricao} ${o.dados.makerworld || ''}`).includes(t)));
-  $('#res').innerHTML = tabela(['Nº', 'Data', 'Cliente', 'Peça', 'Vendedor', 'Entrega', 'Situação', '#Total', ''], l.map((o) => `<tr><td>${o.id}</td><td>${dataBR(o.data)}</td><td>${esc(o.cliente)}</td><td>${o.qtd} × ${esc(o.descricao)}</td><td>${esc(o.vendedor)}</td><td>${o.dados.entrega ? dataBR(o.dados.entrega) : '--'}</td><td class="${venceu(o) ? 'zero' : ''}">${situacao(o)}</td><td class="n">${reais(o.unit_cent * o.qtd)}</td><td class="n"><button data-orc="${o.id}">Abrir</button></td></tr>`), 'Nenhum orçamento aqui.');
+  $('#res').innerHTML = tabela(['Nº', 'Data', 'Cliente', 'Peça', 'Vendedor', 'Entrega', 'Situação', '#Total', ''], l.map((o) => `<tr><td>${o.id}</td><td>${dataBR(o.data)}</td><td>${esc(o.cliente)}</td><td>${o.qtd} × ${esc(o.descricao)}${o.solicitacao_id ? `<br><span class="etiqueta">Solicitação nº ${o.solicitacao_id}</span>` : ''}</td><td>${esc(o.vendedor)}</td><td>${o.dados.entrega ? dataBR(o.dados.entrega) : '--'}</td><td class="${venceu(o) ? 'zero' : ''}">${situacao(o)}</td><td class="n">${reais(o.unit_cent * o.qtd)}</td><td class="n"><button data-edorc="${o.id}">Editar</button> <button data-orc="${o.id}">Abrir</button></td></tr>`), 'Nenhum orçamento aqui.');
 }
 // medidas do orçamento, que ficam guardadas como foram digitadas
 const medidas = (o) => ({ altura: num(o.dados.altura) || null, largura: num(o.dados.largura) || null, espessura: num(o.dados.espessura) || null });
@@ -178,6 +185,19 @@ function pesoETempo(d) {
 function mensagem(o) {
   return `Olá, ${o.cliente}! Aqui é ${o.vendedor}, da Coisas 3D.\n\nSeu orçamento nº ${o.id}:\n${o.qtd} × ${o.descricao}\n${tamanho(medidas(o)) ? `Tamanho: ${tamanhoExtenso(medidas(o))}\n` : ''}${o.qtd > 1 ? `Valor por peça: ${reais(o.unit_cent)}\n` : ''}Total: ${reais(o.unit_cent * o.qtd)}\n${o.dados.entrega ? `Entrega prevista: ${dataBR(o.dados.entrega)}\n` : ''}\nVálido até ${dataBR(o.validade)}. Posso confirmar?`;
 }
+function abrirEdicao(o) {
+  orc = { ...orcNovo(), ...structuredClone(o.dados), cliente: o.cliente, descricao: o.descricao, vendedor: o.vendedor, qtd: String(o.qtd), sol: undefined, ed: { id: o.id, unit_cent: o.unit_cent, validade: o.validade, entrega: o.dados.entrega, sol: o.solicitacao_aberta ? o.solicitacao_id : null } };
+  telaOrcar(); scrollTo(0, 0);
+}
+const faixaEdicao = () => `<p class="alerta-calc">Editando o orçamento <b>nº ${orc.ed.id}</b>. Mude o que precisar e toque em <b>Salvar alterações</b>.</p>`;
+function excluirOrcamento(o) {
+  janela(`<h2>Excluir o orçamento nº ${o.id}?</h2><dl><dt>Cliente</dt><dd>${esc(o.cliente)}</dd><dt>Peça</dt><dd>${o.qtd} × ${esc(o.descricao)}</dd><dt>Total</dt><dd>${reais(o.unit_cent * o.qtd)}</dd></dl>
+    <p style="margin:0">Ele some de vez, e não dá para desfazer.${o.solicitacao_id ? ` Na solicitação nº ${o.solicitacao_id}, a peça continua com o custo e o preço atuais.` : ''}</p><p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Voltar</button><button class="perigo">Excluir</button></div>`, async () => {
+    await api('POST', `/orcamentos/${o.id}/excluir`, {});
+    if (orc.ed?.id === o.id) orc = orcNovo();
+    avisar(`Orçamento nº ${o.id} excluído.`); navegar();
+  });
+}
 function verOrcamento(o) {
   const msg = mensagem(o), d = o.dados, [peso, tempo] = pesoETempo(d), mw = /^\d+/.exec(d.makerworld || '');
   const f = janela(`<h2>Orçamento nº ${o.id}</h2>
@@ -187,12 +207,14 @@ function verOrcamento(o) {
     <div class="total"><span>Total</span><strong class="num">${reais(o.unit_cent * o.qtd)}</strong></div>
     <div class="grade"><a class="botao principal" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar no WhatsApp</a><button type="button" id="copiar">Copiar mensagem</button></div>
     <label>Situação <select name="status">${[['aberto', 'Aberto'], ['aprovado', 'Aprovado'], ['recusado', 'Recusado']].map(([v, n]) => `<option value="${v}" ${v === o.status ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-    <div class="grade"><button type="button" id="refazer">Usar como base</button><button type="button" id="produto">Cadastrar no estoque</button></div>${acoes('Salvar situação', 'Fechar')}`, async (f) => {
+    <div class="grade"><button type="button" id="editar">Editar</button><button type="button" id="refazer">Usar como base</button><button type="button" id="produto">Cadastrar no estoque</button><button type="button" class="perigo" id="excluir">Excluir</button></div>${acoes('Salvar situação', 'Fechar')}`, async (f) => {
     await api('PUT', `/orcamentos/${o.id}`, { status: f.status.value });
     o.status = f.status.value; mostrarOrcamentos(); avisar('Situação atualizada.');
   });
   $('#copiar', f).onclick = async () => { try { await navigator.clipboard.writeText(msg); avisar('Mensagem copiada.'); $('#copiar', f).textContent = 'Copiada'; } catch { $('.erro', f).textContent = 'O navegador não deixou copiar. Use o botão do WhatsApp.'; } };
-  $('#refazer', f).onclick = () => { orc = { ...orcNovo(), ...structuredClone(o.dados), entrega: '', sol: undefined }; $('#dlg').close(); telaOrcar(); scrollTo(0, 0); };
+  $('#editar', f).onclick = () => { $('#dlg').close(); abrirEdicao(o); };
+  $('#excluir', f).onclick = () => { $('#dlg').close(); excluirOrcamento(o); };
+  $('#refazer', f).onclick = () => { orc = { ...orcNovo(), ...structuredClone(o.dados), entrega: '', sol: undefined, ed: undefined }; $('#dlg').close(); telaOrcar(); scrollTo(0, 0); };
   $('#produto', f).onclick = () => { $('#dlg').close(); editarProduto(null, { ...medidas(o), codigo: /^\d+$/.test(d.makerworld || '') ? d.makerworld : '', nome: o.descricao, custo_cent: o.custo_cent, venda_cent: o.unit_cent }); };
 }
 

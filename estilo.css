@@ -141,6 +141,9 @@ tr.sem-estoque td{color:var(--erro)}tr.sem-estoque td:first-child{box-shadow:ins
 a.botao.claro{background:#fff;border:1px solid #b9c1cb;color:var(--tinta)}
 /* peças sob medida */
 .abas{display:inline-flex;gap:3px;margin-bottom:1.25rem;padding:3px;border-radius:9px;background:#d5dbe3}.abas button{border:0;background:none;min-height:42px}.abas button[aria-pressed=true]{background:#fff}
+.pecas-sol{display:flex;flex-wrap:wrap;gap:.5rem}.pecas-sol button{display:grid;gap:.15rem;text-align:left;justify-items:start;max-width:100%;font-weight:400;font-size:.9rem;padding:.5rem .8rem}.pecas-sol b{overflow-wrap:anywhere}.pecas-sol [aria-pressed=true]{border-color:var(--laranja);box-shadow:inset 0 0 0 1px var(--laranja)}
+ul.vincular li{display:grid;grid-template-columns:minmax(0,1fr);gap:.5rem}#faixa-sol{margin-bottom:1rem}#faixa-sol dl{max-width:480px}dialog .grade:has(>button){align-items:stretch}.vincular .escolhe{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.75rem;align-items:center;font-weight:400;cursor:pointer}.vincular .escolhe input{width:22px;height:22px;min-height:0}.vincular .escolhe span{overflow-wrap:anywhere}.vincular .entra{padding-left:2.1rem}
+.alerta-calc:empty{display:none}.preco #antes{margin:0;color:#14171c}
 .peca{border:1px solid var(--linha);border-left:4px solid var(--laranja);border-radius:0 8px 8px 0;padding:.9rem}
 .nome-qtd{display:grid;grid-template-columns:minmax(0,1fr) 7.5rem;gap:.75rem;align-items:end}
 .fotos{display:flex;flex-wrap:wrap;gap:.6rem;margin:.4rem 0}.fotos span{position:relative}.fotos .mini{width:84px;height:84px}
