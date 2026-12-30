@@ -433,7 +433,10 @@ function baixarCSV(nome, linhas) {
 }
 const botoesRelatorio = '<button id="csv" class="nao-imprimir">Baixar para Excel</button><button id="imprimir" class="nao-imprimir">Imprimir ou PDF</button>';
 const kpi = (l) => `<div class="kpis">${l.map(([n, v]) => `<div><span>${n}</span><strong class="num">${v}</strong></div>`).join('')}</div>`;
-const tabela = (cab, linhas, vazio) => (linhas.length ? `<div class="rolar"><table><thead><tr>${cab.map((c) => `<th class="${c[0] === '#' ? 'n' : ''}">${c.replace('#', '')}</th>`).join('')}</tr></thead><tbody>${linhas.join('')}</tbody></table></div>` : `<p class="vazio">${vazio}</p>`);
+// cls: como a tabela vira cartões no celular, para nada ficar escondido de lado
+// 'cartoes' mostra o nome de cada coluna; 'cartao-simples' empilha tudo, com o botão largo embaixo
+const rotular = (cab, l) => { let k = 0; return l.replace(/<td/g, () => `<td data-l="${(cab[k++] || '').replace('#', '')}"`); };
+const tabela = (cab, linhas, vazio, cls = '') => (linhas.length ? `<div class="rolar ${cls}"><table><thead><tr>${cab.map((c) => `<th class="${c[0] === '#' ? 'n' : ''}">${c.replace('#', '')}</th>`).join('')}</tr></thead><tbody>${(cls === 'cartoes' ? linhas.map((l) => rotular(cab, l)) : linhas).join('')}</tbody></table></div>` : `<p class="vazio">${vazio}</p>`);
 
 // ---------- relatório de vendas ----------
 let vendas = [], producao = [];
@@ -453,7 +456,7 @@ function mostrarProducao() {
     ${atr ? `<p class="zero" style="margin:0 0 .75rem">${atr > 1 ? `${atr} pedidos passaram` : '1 pedido passou'} da data de entrega.</p>` : ''}
     <div class="duas" style="margin:0 0 1rem"><div><h3>Pedidos por etapa</h3>${['fila', 'produzindo', 'pronto'].map((e) => barra(ETAPAS[e], n(e), max, e)).join('')}</div>
     <div><h3>Peças para produzir</h3>${top.map(([nome, q]) => barra(nome, q, maxP, 'peca')).join('') || '<p class="fraco">Tudo produzido.</p>'}${P.length > 8 ? `<p class="fraco pequeno">E mais ${P.length - 8} produtos.</p>` : ''}</div></div>
-    ${tabela(['Pedido', 'Situação', ''], L.map((v) => `<tr class="${classeLinha(v)}"><td><b>${esc(v.cliente)}</b><br><span class="pequeno">Nº ${v.id} · ${dataBR(v.data)}${E.vendedor ? '' : ` · ${esc(v.vendedor)}`}</span></td><td>${etapaHTML(v)}${v.itens.filter((i) => i.a_produzir).map((i) => `<br>${i.a_produzir} × ${esc(i.nome)}`).join('')}${v.observacao ? `<br><span class="pequeno">Obs.: ${esc(v.observacao.length > 80 ? v.observacao.slice(0, 80) + '...' : v.observacao)}</span>` : ''}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), '')}`;
+    ${tabela(['Pedido', 'Situação', ''], L.map((v) => `<tr class="${classeLinha(v)}"><td><b>${esc(v.cliente)}</b><br><span class="pequeno">Nº ${v.id} · ${dataBR(v.data)}${E.vendedor ? '' : ` · ${esc(v.vendedor)}`}</span></td><td>${etapaHTML(v)}${v.itens.filter((i) => i.a_produzir).map((i) => `<br>${i.a_produzir} × ${esc(i.nome)}`).join('')}${v.observacao ? `<br><span class="pequeno">Obs.: ${esc(v.observacao.length > 80 ? v.observacao.slice(0, 80) + '...' : v.observacao)}</span>` : ''}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), '', 'cartao-simples')}`;
 }
 function telaVendas() {
   $('#tela').innerHTML = `<div class="topo"><h1>${E.vendedor ? 'Minhas vendas' : 'Relatório de vendas'}</h1>${botoesRelatorio}</div>
@@ -520,8 +523,8 @@ function mostrarVendas() {
   const grupo = (tit, col, g) => `<section class="cartao"><h2>${tit}</h2>${tabela([col, '#Itens', '#Vendido', ...(E.vendedor ? [] : ['#Lucro'])], g.map((x) => `<tr><td>${esc(x.nome)}<div class="barra" style="width:${g[0].liq > 0 ? 100 * x.liq / g[0].liq : 0}%"></div></td><td class="n">${x.qtd}</td><td class="n">${reais(x.liq)}</td>${E.vendedor ? '' : `<td class="n">${reais(x.liq - x.custo)}</td>`}</tr>`), 'Sem dados.')}</section>`;
   const texto = (n) => f[n].selectedOptions[0].textContent;
   // no acesso por link, a lista é mais curta e vem antes dos gráficos
-  const dela = () => `<section class="cartao" style="margin:1rem 0"><h2>Pedidos</h2>${tabela(['Pedido', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${classeLinha(v)}"><td><b>${esc(v.cliente)}</b><br><span class="fraco pequeno">Nº ${v.id} · ${dataBR(v.data)}</span>${v.etapa ? `<br>${etapaHTML(v)}` : ''}${recebHTML(v) ? `<br>${recebHTML(v)}` : ''}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda neste período.')}</section>`;
-  const pedidos = `<section class="cartao"><h2>Pedidos</h2>${tabela(['Nº', 'Data', 'Cliente', ...(E.vendedor ? [] : ['Vendedor']), 'Pagamento', 'Entrega', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${classeLinha(v)}"><td>${v.id}</td><td>${dataBR(v.data)}</td><td>${esc(v.cliente)}</td>${E.vendedor ? '' : `<td>${esc(v.vendedor)}</td>`}<td>${esc(v.pagamento)}${recebHTML(v) ? `<br>${recebHTML(v)}` : ''}</td><td>${etapaHTML(v) || (v.status === 'ok' ? 'Pronta entrega' : '')}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda com estes filtros.')}</section>`;
+  const dela = () => `<section class="cartao" style="margin:1rem 0"><h2>Pedidos</h2>${tabela(['Pedido', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${classeLinha(v)}"><td><b>${esc(v.cliente)}</b><br><span class="fraco pequeno">Nº ${v.id} · ${dataBR(v.data)}</span>${v.etapa ? `<br>${etapaHTML(v)}` : ''}${recebHTML(v) ? `<br>${recebHTML(v)}` : ''}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda neste período.', 'cartao-simples')}</section>`;
+  const pedidos = `<section class="cartao"><h2>Pedidos</h2>${tabela(['Nº', 'Data', 'Cliente', ...(E.vendedor ? [] : ['Vendedor']), 'Pagamento', 'Entrega', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${classeLinha(v)}"><td>${v.id}</td><td>${dataBR(v.data)}</td><td>${esc(v.cliente)}</td>${E.vendedor ? '' : `<td>${esc(v.vendedor)}</td>`}<td>${esc(v.pagamento)}${recebHTML(v) ? `<br>${recebHTML(v)}` : ''}</td><td>${etapaHTML(v) || (v.status === 'ok' ? 'Pronta entrega' : '')}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda com estes filtros.', 'cartoes')}</section>`;
   $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}. Vendedor: ${esc(texto('vendedor'))}. Categoria: ${f.categoria ? esc(texto('categoria')) : 'Todas'}. Produto: ${esc(texto('produto'))}. Pagamento: ${esc(texto('pagamento'))}. Recebimento: ${esc(texto('recebimento'))}. Cliente: ${esc(f.cliente.value || 'Todos')}. Bonificação: ${esc(texto('bonus'))}. Situação: ${esc(texto('status'))}.</p>` +
     (L.length ? kpi([['Total vendido', reais(fat)], ['Recebido', reais(soma(L, (l) => (recebida(l.v) ? l.liq : 0)))], ['A receber', reais(soma(L, (l) => (aReceber(l.v) ? l.liq : 0)))], ...(E.vendedor ? [] : [['Lucro', reais(fat - custo)], ['Margem de lucro', pct((fat - custo) / fat)]]), ['Pedidos', new Set(L.map((l) => l.v.id)).size], ['Valor médio por pedido', reais(pagos.size ? Math.round(fat / pagos.size) : 0)], ['Itens vendidos', soma(L, (l) => (l.i.bonificado ? 0 : l.i.qtd))],
       ...(B.length ? [['Itens bonificados', soma(B, (l) => l.i.qtd)], ...(E.vendedor ? [] : [['Custo das bonificações', reais(soma(B, (l) => l.i.custo_cent * l.i.qtd))]])] : [])]) +
@@ -529,7 +532,7 @@ function mostrarVendas() {
      ${grupo('Por produto', 'Produto', agrupar(L, (l) => l.i.produto_id || l.i.nome, (l) => l.i.nome))}${categorias().length ? grupo('Por categoria', 'Categoria', agrupar(L, categoriaDaLinha, categoriaDaLinha)) : ''}${E.vendedor ? '' : grupo('Por vendedor', 'Vendedor', agrupar(L, (l) => l.v.vendedor, (l) => l.v.vendedor))}
      ${grupo('Por forma de pagamento', 'Pagamento', agrupar(L, (l) => l.v.pagamento, (l) => l.v.pagamento))}${grupo('Clientes que mais compraram', 'Cliente', agrupar(L, (l) => semAcento(l.v.cliente), (l) => l.v.cliente).slice(0, 10))}</div>` : '') +
     (B.length && !E.vendedor ? `<section class="cartao" style="margin-bottom:1rem"><h2>Bonificações</h2><p class="fraco pequeno" style="margin:-.4rem 0 .6rem">O custo delas já está descontado do lucro. Pelo preço normal, valeriam ${reais(soma(B, (l) => cheio(l.i) * l.i.qtd))}.</p>
-      ${tabela(['Data', 'Pedido', 'Quem recebeu', 'Produto', '#Qtd.', '#Custo', '#Preço normal', 'Motivo', 'Vendedor'], B.map(({ v, i }) => `<tr><td>${dataBR(v.data)}</td><td>${v.id}</td><td>${esc(v.cliente)}</td><td>${esc(i.nome)}</td><td class="n">${i.qtd}</td><td class="n">${reais(i.custo_cent * i.qtd)}</td><td class="n">${reais(cheio(i) * i.qtd)}</td><td>${esc(v.motivo_bonificacao)}</td><td>${esc(v.vendedor)}</td></tr>`), '')}</section>` : '') +
+      ${tabela(['Data', 'Pedido', 'Quem recebeu', 'Produto', '#Qtd.', '#Custo', '#Preço normal', 'Motivo', 'Vendedor'], B.map(({ v, i }) => `<tr><td>${dataBR(v.data)}</td><td>${v.id}</td><td>${esc(v.cliente)}</td><td>${esc(i.nome)}</td><td class="n">${i.qtd}</td><td class="n">${reais(i.custo_cent * i.qtd)}</td><td class="n">${reais(cheio(i) * i.qtd)}</td><td>${esc(v.motivo_bonificacao)}</td><td>${esc(v.vendedor)}</td></tr>`), '', 'cartoes')}</section>` : '') +
     (!E.vendedor ? pedidos : L.length ? '' : dela());
 }
 function grafico(L) {
@@ -583,7 +586,7 @@ function verVenda(v) {
     ${v.observacao ? `<p class="obs"><b>Observação:</b> ${esc(v.observacao)}</p>` : ''}${v.aviso && semEstoque(v) && !v.entrega_prevista ? `<p class="alerta-prod">${esc(v.aviso)}</p>` : ''}${blocoReceber(v)}${blocoProducao(v)}${v.solicitacao_id ? '<button type="button" id="ver-sol">Ver fotos e medidas da peça</button>' : ''}
     ${ok ? `<a class="botao claro" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(mensagemPedido(v))}">Enviar ao cliente no WhatsApp</a>` : ''}
     ${podeCancelar ? '<label class="motivo" hidden>Motivo do cancelamento <input name="motivo" maxlength="200"></label>' : ''}
-    <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${podeCancelar ? '<button class="perigo">Cancelar pedido</button>' : !ok && !E.vendedor ? '<button type="button" class="perigo" id="apagar">Era teste: apagar</button>' : ''}</div>`, async (f) => {
+    <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${podeCancelar ? '<button type="button" id="corrigir">Corrigir dados</button><button class="perigo">Cancelar pedido</button>' : !ok && !E.vendedor ? '<button type="button" class="perigo" id="apagar">Era teste: apagar</button>' : ''}</div>`, async (f) => {
     const l = $('.motivo', f);
     if (l.hidden) { l.hidden = false; $('.perigo', f).textContent = 'Confirmar cancelamento'; setTimeout(() => f.motivo.focus()); throw new Error('As peças que saíram do estoque voltam para ele.'); }
     if (!f.motivo.value.trim()) throw new Error('Informe o motivo.');
@@ -591,9 +594,32 @@ function verVenda(v) {
     avisar(`Pedido nº ${v.id} cancelado.`); navegar();
   });
   ligarReceber(f, v); ligarProducao(f, v);
+  if (podeCancelar) $('#corrigir', f).onclick = () => { $('#dlg').close(); corrigirVenda(v); };
   if (!ok && !E.vendedor) $('#apagar', f).onclick = () => { $('#dlg').close(); apagarRegistro('vendas', v.id, 'o pedido'); };
   if (v.solicitacao_id) $('#ver-sol', f).onclick = () => { $('#dlg').close(); verSolicitacao(v.solicitacao_id); };
   if (!podeCancelar) f.onsubmit = (ev) => { ev.preventDefault(); $('#dlg').close(); };
+}
+
+// conserta o que foi lançado errado; produtos e quantidades mexem no estoque, então ficam de fora
+function corrigirVenda(v) {
+  const paga = v.subtotal_cent > 0;
+  const f = janela(`<h2>Corrigir o pedido nº ${v.id}</h2>
+    <label>Cliente <input name="cliente" maxlength="120" list="clientes" autocomplete="off" required value="${esc(v.cliente)}"></label><datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+    <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedores, v.vendedor)}</fieldset>
+    <label>Data da venda <input type="date" name="data" required value="${v.data}"></label>
+    ${paga ? `<fieldset><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, v.pagamento)}</fieldset><label>Desconto (R$) <input name="desconto" inputmode="decimal" placeholder="0,00" value="${v.desconto_cent ? decimal(v.desconto_cent) : ''}"></label>
+    <div class="total"><span>Total</span><strong class="num" id="novo-total">${reais(v.total_cent)}</strong></div>` : ''}
+    <label>Observação (opcional) <textarea name="observacao" rows="2" maxlength="1000">${esc(v.observacao)}</textarea></label>
+    <p class="fraco pequeno" style="margin:0">Se já foi pago ou não, corrija em Recebimento, dentro do pedido. Para trocar produtos ou quantidades, cancele o pedido e lance de novo: as peças voltam para o estoque.</p>${acoes('Salvar correção')}`, async (f) => {
+    const desconto_cent = paga ? centavos(f.desconto.value) : 0;
+    if (isNaN(desconto_cent)) throw new Error('Desconto inválido.');
+    if (desconto_cent > v.subtotal_cent) throw new Error('O desconto é maior que o pedido.');
+    if (!f.cliente.value.trim()) throw new Error('Informe o nome do cliente.');
+    if (!f.data.value) throw new Error('Informe a data da venda.');
+    await api('PUT', `/vendas/${v.id}`, { cliente: f.cliente.value.trim(), vendedor: $('[name=vendedor]:checked', f).value, data: f.data.value, pagamento: $('[name=pagamento]:checked', f)?.value, desconto_cent, observacao: f.observacao.value.trim() });
+    avisar(`Pedido nº ${v.id} corrigido.`); navegar();
+  });
+  if (paga) f.desconto.oninput = () => { const d = centavos(f.desconto.value); $('#novo-total', f).textContent = isNaN(d) || d > v.subtotal_cent ? 'R$ --' : reais(v.subtotal_cent - d); };
 }
 
 // ---------- estoque ----------
@@ -791,7 +817,7 @@ const movsFiltrados = () => { const f = $('#filtros'); return movs.filter((m) =>
 function mostrarMovs() {
   const l = movsFiltrados(), ent = soma(l, (m) => Math.max(m.qtd, 0)), sai = -soma(l, (m) => Math.min(m.qtd, 0));
   $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}</p>` + kpi([['Peças que entraram', ent], ['Peças que saíram', sai], ['Entradas menos saídas', ent - sai], ['Movimentos', l.length]]) +
-    `<section class="cartao">${tabela(['Data', 'Produto', 'Tipo', '#Quantidade', '#Saldo após', 'Observação'], l.map((m) => `<tr><td>${dataBR(m.data)}</td><td>${esc(m.nome)}<br><span class="fraco pequeno">Cód. ${m.codigo}</span></td><td>${TIPOS[m.tipo]}${m.venda_id ? ` <span class="fraco">nº ${m.venda_id}</span>` : ''}</td><td class="n">${m.qtd > 0 ? '+' : '−'}${Math.abs(m.qtd)}</td><td class="n">${m.saldo}</td><td>${esc(m.motivo)}</td></tr>`), 'Nenhum movimento neste período.')}</section>`;
+    `<section class="cartao">${tabela(['Data', 'Produto', 'Tipo', '#Quantidade', '#Saldo após', 'Observação'], l.map((m) => `<tr><td>${dataBR(m.data)}</td><td>${esc(m.nome)}<br><span class="fraco pequeno">Cód. ${m.codigo}</span></td><td>${TIPOS[m.tipo]}${m.venda_id ? ` <span class="fraco">nº ${m.venda_id}</span>` : ''}</td><td class="n">${m.qtd > 0 ? '+' : '−'}${Math.abs(m.qtd)}</td><td class="n">${m.saldo}</td><td>${esc(m.motivo)}</td></tr>`), 'Nenhum movimento neste período.', 'cartoes')}</section>`;
 }
 
 // ---------- início (chamado pelo index.html depois de carregar tudo) ----------

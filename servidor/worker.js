@@ -561,6 +561,26 @@ async function criarVenda(env, c, gestor, ext = null, extras = []) { // extras: 
   }
   return vendaPorChave(env, chave);
 }
+/* Corrige os dados de um pedido já gravado, sem mexer em produtos nem no estoque.
+   O histórico em Movimentos acompanha o nome do cliente e a data da venda. */
+async function corrigirVenda(env, id, c) {
+  const v = await env.DB.prepare('SELECT * FROM vendas WHERE id = ?').bind(id).first();
+  if (!v) throw new Erro(404, 'Pedido não encontrado.');
+  if (v.status !== 'ok') throw new Erro(409, 'Este pedido foi cancelado.');
+  const vendedor = escolha(c.vendedor, VENDEDORES, 'vendedor'), cliente = texto(c.cliente, 'nome do cliente', 120), data = dataValida(c.data), observacao = texto(c.observacao, 'Observação', 1000, false);
+  const pagamento = v.subtotal_cent ? escolha(c.pagamento, PAGAMENTOS, 'forma de pagamento') : v.pagamento; // só bonificação: não há o que pagar
+  const desconto = inteiro(c.desconto_cent ?? 0, 'Desconto', 0, v.subtotal_cent), total = v.subtotal_cent - desconto;
+  if (total && v.vence && v.vence < data && !v.recebido_em) throw new Erro(400, 'A data combinada para o pagamento ficou antes da venda. Corrija em Recebimento primeiro.');
+  const recebido = !total ? null : v.recebido_em === v.data ? data : v.recebido_em; // pago no ato: acompanha a data da venda
+  await env.DB.batch([
+    env.DB.prepare("UPDATE vendas SET vendedor = ?, cliente = ?, data = ?, pagamento = ?, observacao = ?, desconto_cent = ?, total_cent = ?, recebido_em = ?, vence = ? WHERE id = ? AND status = 'ok'")
+      .bind(vendedor, cliente, data, pagamento, observacao, desconto, total, recebido, total ? v.vence : null, id),
+    env.DB.prepare(`UPDATE movimentos SET data = CASE WHEN criado_em = ?1 AND tipo IN ('venda', 'bonificacao') THEN ?2 ELSE data END,
+      motivo = CASE WHEN motivo = ?3 THEN ?4 WHEN motivo = 'Produzido para ' || ?3 THEN 'Produzido para ' || ?4 WHEN tipo = 'bonificacao' AND substr(motivo, 1, length(?3) + 2) = ?3 || ': ' THEN ?4 || substr(motivo, length(?3) + 1) ELSE motivo END
+      WHERE venda_id = ?5 AND tipo <> 'cancelamento'`).bind(v.criado_em, data, v.cliente, cliente, id),
+  ]);
+  return { ok: true };
+}
 async function cancelarVenda(env, id, c) {
   const motivo = texto(c.motivo, 'motivo do cancelamento', 200);
   const data = dataValida(c.data);
@@ -617,7 +637,9 @@ async function mudarProducao(env, id, c) {
   const mudar = env.DB.prepare("UPDATE vendas SET etapa = ?, entrega_prevista = ? WHERE id = ? AND status = 'ok'").bind(etapa, entrega, id);
   if (etapa === 'fila' || etapa === 'produzindo') {
     if (!results.length) throw new Erro(409, 'As peças deste pedido já ficaram prontas.');
-    await mudar.run();
+    // se outra pessoa marcou como pronto neste instante, não volta para a produção
+    const r = await env.DB.prepare("UPDATE vendas SET etapa = ?, entrega_prevista = ? WHERE id = ? AND status = 'ok' AND EXISTS (SELECT 1 FROM venda_itens WHERE venda_id = vendas.id AND a_produzir > 0)").bind(etapa, entrega, id).run();
+    if (!r.meta.changes) throw new Erro(409, 'As peças deste pedido já ficaram prontas.');
     return { ok: true };
   }
   // Ficou pronto: cada item foi produzido para o pedido ou separado do estoque.
@@ -1206,6 +1228,7 @@ async function rotear(req, ambiente) {
   if (rota === 'GET /vendas') return listarVendas(env, url.searchParams);
   if (rota === 'GET /producao') return listarProducao(env);
   if (rota === 'GET /receber') return listarReceber(env);
+  if ((m = /^PUT \/vendas\/(\d+)$/.exec(rota))) return corrigirVenda(env, +m[1], corpo);
   if ((m = /^PUT \/vendas\/(\d+)\/recebimento$/.exec(rota))) return mudarRecebimento(env, +m[1], corpo);
   if ((m = /^PUT \/vendas\/(\d+)\/producao$/.exec(rota))) return mudarProducao(env, +m[1], corpo);
   if ((m = /^POST \/vendas\/(\d+)\/cancelar$/.exec(rota))) return cancelarVenda(env, +m[1], corpo);

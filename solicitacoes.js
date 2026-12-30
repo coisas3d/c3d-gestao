@@ -44,7 +44,7 @@ async function telaSolicitacoes() {
   if (E.vendedor) sol.vendedor = E.vendedor;
   tela.innerHTML = `<div class="topo"><h1>${E.vendedor ? 'Orçar peça sob medida' : 'Orçar'}</h1></div>${abas()}
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
-  ${E.vendedor ? '' : '<section class="cartao" id="lista-sol"></section>'}
+  ${!E.vendedor || E.avisos ? '<section class="cartao" id="lista-sol"></section>' : ''}
   <details class="cartao" id="nova-sol" ${E.vendedor ? 'open' : ''} style="margin:1rem 0"><summary>Nova solicitação de orçamento</summary>
   <form id="f-sol" class="pilha" novalidate>
     <p class="fraco pequeno" style="margin:0">Para estátuas e outras peças feitas sob medida. ${E.vendedor ? 'O Jellison analisa e devolve com o preço.' : 'Vai para a lista de análise.'}</p>
@@ -55,7 +55,7 @@ async function telaSolicitacoes() {
     <div><b class="pequeno">Produtos do catálogo no mesmo pedido (opcional)</b><div id="catalogo"></div><button type="button" id="mais-cat" class="texto">+ Incluir produto do catálogo</button></div>
     <label>Observação geral (opcional) <textarea name="observacao" rows="2" maxlength="1000">${esc(sol.observacao)}</textarea></label>
     <p class="erro" role="alert"></p><button class="principal">Enviar para análise</button></form></details>
-  ${E.vendedor ? '<section class="cartao" id="lista-sol"></section>' : ''}`;
+  ${E.vendedor && !E.avisos ? '<section class="cartao" id="lista-sol"></section>' : ''}`;
   const f = $('#f-sol');
   desenharPecas(); desenharCatalogo();
   f.oninput = (ev) => {
@@ -135,9 +135,10 @@ function desenharLista() {
   const l = [...solicitacoes].sort((x, y) => peso(x) - peso(y) || y.id - x.id);
   $('#lista-sol').innerHTML = `<h2>${E.vendedor ? 'Minhas solicitações' : 'Solicitações recebidas'}</h2>` + tabela(['', 'Solicitação', 'Situação', ''], l.map((s) => {
     const ft = s.itens.flatMap((i) => i.fotos), c = ft.find((x) => x.tipo === 'estimada') || ft[0], prazo = s.itens.map((i) => i.necessaria_em).filter(Boolean).sort()[0];
-    return `<tr><td class="cf">${c ? `<img class="mini" src="${esc(c.mini)}" alt="">` : '<span class="mini"></span>'}</td><td><b>${esc(s.cliente)}</b><br><span class="pequeno">${noOrcamento(s).map((i) => `${i.qtd} × ${esc(i.nome)}`).join(', ')}</span><br><span class="fraco pequeno">Nº ${s.id} · ${dataBR(s.data)}${E.vendedor ? '' : ` · ${esc(s.vendedor)}`}</span></td>
-      <td><span class="etapa ${classeSol(s)}">${situacaoSol(s)}</span>${s.status === 'respondida' ? `<br><b class="num">${reais(totalSol(s))}</b>` : s.status === 'nova' && prazo ? `<br><span class="pequeno">Precisa até ${dataBR(prazo)}</span>` : ''}${!E.vendedor && s.status === 'nova' && noOrcamento(s).some((i) => !i.produto_id && i.venda_cent) ? `<br><span class="pequeno">${noOrcamento(s).filter((i) => i.venda_cent).length} de ${noOrcamento(s).length} com preço</span>` : ''}</td><td class="n"><button data-sol="${s.id}">${!E.vendedor && s.status === 'nova' ? 'Analisar' : 'Ver'}</button></td></tr>`;
-  }), 'Nenhuma solicitação ainda.');
+    const pecas = noOrcamento(s), nomes = pecas.slice(0, 3).map((i) => `${i.qtd} × ${esc(i.nome)}`).join('<br>') + (pecas.length > 3 ? `<br>e mais ${pecas.length - 3} ${pecas.length > 4 ? 'peças' : 'peça'}` : '');
+    return `<tr data-sol="${s.id}"><td class="cf">${c ? `<img class="mini" src="${esc(c.mini)}" alt="">` : '<span class="mini"></span>'}</td><td><b>${esc(s.cliente)}</b><br><span class="pequeno">${nomes}</span><br><span class="fraco pequeno">Nº ${s.id} · ${dataBR(s.data)}${E.vendedor ? '' : ` · ${esc(s.vendedor)}`}</span></td>
+      <td><span class="etapa ${classeSol(s)}">${situacaoSol(s)}</span>${s.status === 'respondida' ? `<br><b class="num">${reais(totalSol(s))}</b>` : s.status === 'nova' && prazo ? `<br><span class="pequeno">Precisa até ${dataBR(prazo)}</span>` : ''}${!E.vendedor && s.status === 'nova' && noOrcamento(s).some((i) => !i.produto_id && i.venda_cent) ? `<br><span class="pequeno">${noOrcamento(s).filter((i) => i.venda_cent).length} de ${noOrcamento(s).length} com preço</span>` : ''}</td><td class="n"><button data-sol="${s.id}" ${s.status === (E.vendedor ? 'respondida' : 'nova') ? 'class="principal"' : ''}>${!E.vendedor && s.status === 'nova' ? 'Analisar' : E.vendedor && s.status === 'respondida' ? 'Ver orçamento' : 'Ver'}</button></td></tr>`;
+  }), 'Nenhuma solicitação ainda.', 'cartao-foto');
 }
 
 // ---------- fotos ----------
@@ -185,7 +186,7 @@ async function verSolicitacao(id) {
     ${solVencida(s) && E.vendedor ? '<p class="alerta-prod">A validade passou. Peça ao Jellison para atualizar o orçamento.</p>' : ''}
     <label class="motivo" hidden>Por que encerrar? <input name="motivo" maxlength="200" placeholder="Ex.: cliente desistiu"></label>
     <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${aberta ? '<button type="button" class="perigo" id="encerrar">Encerrar</button>' : s.status === 'encerrada' && !E.vendedor ? '<button type="button" class="perigo" id="apagar">Era teste: apagar</button>' : ''}${analisar ? `<button type="button" id="rascunho">Guardar rascunho</button><button class="${pronta ? '' : 'principal'}">${s.status === 'respondida' ? 'Atualizar orçamento' : 'Enviar ao vendedor'}</button>` : ''}</div>`,
-  async (f) => { await responder(f, s.id, true); avisar(`Orçamento da solicitação nº ${s.id} enviado para ${s.vendedor}.`); navegar(); });
+  async (f) => { await responder(f, s.id, true); avisar(`Orçamento da solicitação nº ${s.id} enviado para ${s.vendedor}.`); navegar(); const total = totalSol(await api('GET', `/solicitacoes/${s.id}`)); setTimeout(() => avisarVendedor(s, total)); });
   if (!analisar) f.onsubmit = (ev) => ev.preventDefault();
   if (pronta) ligarZap(f, msg, paraEnviar);
   const tentar = (id, fn) => { const b = $(id, f); if (b) b.onclick = async () => { b.disabled = true; $('.erro', f).textContent = ''; try { await fn(b); } catch (e) { $('.erro', f).textContent = e.message; } b.disabled = false; }; };
@@ -209,6 +210,12 @@ async function verSolicitacao(id) {
   }));
   tentar('#outra-peca', async () => { await responder(f, s.id, false); $('#dlg').close(); await orcarPeca(s.id, null); });
   tentar('#vincular', async () => { await responder(f, s.id, false); const l = (await api('GET', '/orcamentos')).orcamentos; $('#dlg').close(); vincular(s, l); });
+}
+// o WhatsApp não deixa um site escrever em grupo sozinho: a mensagem vai pronta, e a pessoa escolhe o grupo
+function avisarVendedor(s, total) {
+  const msg = `${s.vendedor}, o orçamento de ${s.cliente} está pronto!\nSolicitação nº ${s.id}\nTotal: ${reais(total)}\n\nAbra o aplicativo C3D Gestão, toque em Orçar e depois em Ver orçamento.`;
+  janela(`<h2>Orçamento enviado</h2><p style="margin:0">${esc(s.vendedor)} já vê o orçamento no aplicativo. Quer avisar também no WhatsApp? A mensagem vai pronta: escolha o grupo e envie.</p>
+    <a class="botao principal" id="avisar-zap" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Avisar no WhatsApp</a><p class="erro"></p><div class="acoes"><button type="button" data-fechar>Fechar</button></div>`, async () => {});
 }
 async function responder(f, id, pronto) {
   const itens = [];

@@ -61,3 +61,39 @@ function apagarRegistro(tipo, id, nome) {
     await api('POST', `/${tipo}/${id}/apagar`, {}); avisar('Apagado.'); navegar();
   });
 }
+
+// ---------- versão nova ----------
+// Um aplicativo aberto há dias continua com a versão antiga na memória. Aqui ele confere e se atualiza sozinho,
+// mas nunca no meio de um pedido, orçamento ou janela aberta: nesse caso, mostra um botão.
+const VERSAO = +/v=(\d+)/.exec($('script[src*="app.js"]').src)[1];
+let conferidaEm = Date.now(), versaoNova = 0;
+const digitando = () => !!$('dialog[open]') || pedido.itens.size > 0 || !!pedido.cliente || !!(orc.sol || orc.ed || orc.foto || orc.descricao || orc.cliente || orc.horas || orc.materiais.some((m) => m.g)) || rascunhos.size > 0
+  || !!sol.cliente || !!sol.observacao || sol.pecas.some((p) => p.nome || p.fotos.length) || !!$('#f-login [name=senha]')?.value;
+function atualizarApp() {
+  if (!versaoNova) return;
+  if (!digitando()) {
+    // se já tentou esta versão e ela ainda não chegou aqui, não fica recarregando
+    let pode = false; try { pode = sessionStorage.getItem('c3d-versao') !== String(versaoNova); sessionStorage.setItem('c3d-versao', String(versaoNova)); } catch { /* sem armazenamento: fica o botão */ }
+    if (pode) { location.reload(); return; }
+  }
+  if (!$('#nova-versao')) {
+    document.body.insertAdjacentHTML('beforeend', '<div id="nova-versao" role="status" class="nao-imprimir"><span>Há uma versão nova do aplicativo.</span><button type="button" class="principal">Atualizar</button></div>');
+    $('#nova-versao button').onclick = () => location.reload();
+  }
+}
+async function conferirVersao(intervalo = 3e5) {
+  if (document.hidden || Date.now() - conferidaEm < intervalo) return;
+  conferidaEm = Date.now();
+  try {
+    const t = await (await fetch(`index.html?t=${Date.now()}`, { cache: 'no-store' })).text(), v = +(/app\.js\?v=(\d+)/.exec(t) || [])[1];
+    if (v > VERSAO) { versaoNova = v; atualizarApp(); }
+  } catch { /* sem internet: confere na próxima */ }
+}
+setInterval(conferirVersao, 6e4);
+document.addEventListener('visibilitychange', () => conferirVersao(3e4));
+document.addEventListener('click', (ev) => { if (ev.target.closest('nav a')) conferirVersao(6e4); });
+// um botão que falha nunca fica mudo: avisa e procura versão nova
+const falhouTela = () => { avisar('Algo deu errado nesta tela. Feche o aplicativo e abra de novo.'); conferirVersao(0); };
+const defeito = (e) => e instanceof TypeError || e instanceof ReferenceError; // o resto já tem o seu próprio aviso
+addEventListener('error', (ev) => { if (defeito(ev.error)) falhouTela(); });
+addEventListener('unhandledrejection', (ev) => { if (defeito(ev.reason)) falhouTela(); });

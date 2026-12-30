@@ -31,6 +31,7 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 - **Foto no orçamento:** uma por peça, enviada ao cliente com a mensagem do WhatsApp (`envio.js`). No computador ela fica copiada, para colar na conversa.
 - **Peças sob medida (em Orçar):** o vendedor solicita com fotos e medidas, a gestão responde com custo, preço e imagem, e o vendedor transforma em pedido de produção. A gestão pode acrescentar peças, calcular cada uma na calculadora completa, vincular orçamentos já salvos e deixar fora peças pedidas.
 - **Vendas:** relatórios com filtros, e cancelamento de pedido (os itens voltam para o estoque).
+- **Corrigir dados:** abrindo o pedido em Vendas, a gestão corrige cliente, vendedor, data, pagamento, desconto e observação. Para trocar produtos, cancele e lance de novo.
 - **A receber:** ao concluir o pedido, informa se já foi pago ou a data combinada. Em Vendas, a lista A receber mostra o que falta, com filtro e o botão **Recebi**. Só a gestão marca o recebimento.
 - **Estoque:** cadastro, entradas, saídas, contagem e importação de CSV.
 - **Categorias:** criadas no botão Categorias do Estoque, onde também se marca os produtos de cada uma. Filtram Vender, Vendas, Estoque e Movimentos.
