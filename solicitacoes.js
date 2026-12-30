@@ -219,17 +219,19 @@ function converter(s) {
   const pecas = s.itens.filter((i) => !i.produto_id), cat = new Map();
   for (const i of s.itens) if (i.produto_id) cat.set(i.produto_id, (cat.get(i.produto_id) || 0) + i.qtd);
   const falta = () => [...cat].map(([id, q]) => { const p = E.produtos.find((x) => x.id === id); return p ? faltam(p, q) : 0; });
-  janela(`<h2>Transformar em pedido?</h2><dl><dt>Cliente</dt><dd>${esc(s.cliente)}</dd><dt>Vendedor</dt><dd>${esc(s.vendedor)}</dd><dt>Entrega prevista</dt><dd>${s.entrega_prevista ? dataBR(s.entrega_prevista) : 'A definir'}</dd></dl>
+  const f = janela(`<h2>Transformar em pedido?</h2><dl><dt>Cliente</dt><dd>${esc(s.cliente)}</dd><dt>Vendedor</dt><dd>${esc(s.vendedor)}</dd><dt>Entrega prevista</dt><dd>${s.entrega_prevista ? dataBR(s.entrega_prevista) : 'A definir'}</dd></dl>
     <table><tbody>${s.itens.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}</td><td class="n">${reais((i.venda_cent || 0) * i.qtd)}</td></tr>`).join('')}</tbody></table><div class="total"><span>Total</span><strong class="num" id="tot-sol">${reais(totalSol(s))}</strong></div>
-    <fieldset><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, '')}</fieldset><label>Observação (opcional) <textarea name="observacao" rows="2" maxlength="1000">${esc(s.observacao)}</textarea></label>
+    <fieldset><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, '')}</fieldset>${camposReceber()}<label>Observação (opcional) <textarea name="observacao" rows="2" maxlength="1000">${esc(s.observacao)}</textarea></label>
     <div class="alerta-prod">${AVISO}</div>${acoes('Sim, confirmar')}`, async (f) => {
     const pagamento = $('[name=pagamento]:checked', f)?.value; if (!pagamento) throw new Error('Escolha a forma de pagamento.');
+    const quando = $('[name=quando]:checked', f)?.value, semRec = faltaReceber(quando, f.vence.value, hoje()); if (semRec) throw new Error(semRec);
     let r;
-    try { r = await api('POST', `/solicitacoes/${s.id}/converter`, { data: hoje(), pagamento, observacao: f.observacao.value, total_cent: totalSol(s), a_produzir: soma(pecas, (i) => i.qtd) + soma(falta(), (x) => x) }); } catch (e) {
+    try { r = await api('POST', `/solicitacoes/${s.id}/converter`, { data: hoje(), pagamento, ...corpoReceber(quando, f.vence.value), observacao: f.observacao.value, total_cent: totalSol(s), a_produzir: soma(pecas, (i) => i.qtd) + soma(falta(), (x) => x) }); } catch (e) {
       // saldo ou preço mudou: atualiza, para a pessoa conferir e confirmar de novo
       try { await recarregar(); s = await api('GET', `/solicitacoes/${s.id}`); $('#tot-sol', f).textContent = reais(totalSol(s)); } catch { /* sem internet: tenta de novo com o que tem */ }
       throw e;
     }
     avisar(`Pedido nº ${r.id} gravado e na fila de produção.`); navegar();
   });
+  $$('[name=quando]', f).forEach((r) => { r.onchange = () => mostrarVence(f, r.value); });
 }

@@ -109,11 +109,11 @@ const COLUNAS_NOVAS = {
   produtos: { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT', personalizado: 'INTEGER NOT NULL DEFAULT 0', categoria_id: 'INTEGER', loja: 'INTEGER NOT NULL DEFAULT 1' }, // loja: aparece na vitrine
   imagens: { capa: 'TEXT' }, // tamanho médio, para a vitrine
   // etapa: vazia = pronta entrega; fila, produzindo, pronto ou entregue = encomenda
-  vendas: { motivo_bonificacao: 'TEXT', observacao: 'TEXT', aviso: 'TEXT', etapa: 'TEXT', entrega_prevista: 'TEXT', solicitacao_id: 'INTEGER' },
+  vendas: { motivo_bonificacao: 'TEXT', observacao: 'TEXT', aviso: 'TEXT', etapa: 'TEXT', entrega_prevista: 'TEXT', solicitacao_id: 'INTEGER', recebido_em: 'TEXT', vence: 'TEXT' }, // sem recebido_em = falta receber; vence: data combinada
   // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
   venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 10; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 11; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
@@ -131,6 +131,8 @@ async function prepararBanco(env) {
       const cmds = [env.DB.prepare(`ALTER TABLE ${tabela} ADD COLUMN ${nome} ${tipo}`)];
       // o antigo "Inativo" vira data fim
       if (nome === 'data_fim') cmds.push(env.DB.prepare("UPDATE produtos SET data_fim = date('now', '-3 hours') WHERE ativo = 0"));
+      // as vendas de antes deste controle contam como recebidas no dia da venda
+      if (nome === 'recebido_em') cmds.push(env.DB.prepare('UPDATE vendas SET recebido_em = data WHERE total_cent > 0'));
       try { await env.DB.batch(cmds); } catch (e) { if (!falhou(e, 'duplicate column')) throw e; } // outro acesso criou ao mesmo tempo
     }
   }
@@ -526,11 +528,15 @@ async function criarVenda(env, c, gestor, ext = null, extras = []) { // extras: 
   const total = subtotal - desconto;
   if (total !== c.total_cent) throw new Erro(409, 'O preço de um produto mudou. Confira o pedido e confirme de novo.');
 
+  // tela antiga ainda aberta não manda a_receber: conta como recebida, como era antes
+  const vence = total && c.a_receber && c.vence ? dataValida(c.vence) : null, recebido = total && !c.a_receber ? data : null;
+  if (vence && vence < data) throw new Erro(400, 'A data combinada para o pagamento é anterior à venda.');
+
   const t = agora(), j = JSON.stringify(linhas), x = (k) => `json_extract(j.value, '$.${k}')`;
   // Poucos comandos, qualquer que seja o número de itens: o plano gratuito limita as consultas por acesso.
   const cmds = [
-    env.DB.prepare(`INSERT INTO vendas (chave, vendedor, cliente, data, pagamento, subtotal_cent, desconto_cent, total_cent, custo_cent, motivo_bonificacao, observacao, aviso, etapa, entrega_prevista, solicitacao_id, criado_em)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(chave, vendedor, cliente, data, pagamento, subtotal, desconto, total, custo, motivo, observacao, produzir ? AVISO_PRODUCAO : null, produzir ? 'fila' : null, ext?.entrega || null, ext?.id || null, t),
+    env.DB.prepare(`INSERT INTO vendas (chave, vendedor, cliente, data, pagamento, subtotal_cent, desconto_cent, total_cent, custo_cent, motivo_bonificacao, observacao, aviso, etapa, entrega_prevista, solicitacao_id, criado_em, recebido_em, vence)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(chave, vendedor, cliente, data, pagamento, subtotal, desconto, total, custo, motivo, observacao, produzir ? AVISO_PRODUCAO : null, produzir ? 'fila' : null, ext?.entrega || null, ext?.id || null, t, recebido, vence),
     env.DB.prepare(`UPDATE produtos SET estoque = estoque - (SELECT SUM(${x('s')}) FROM json_each(?) j WHERE ${x('id')} = produtos.id)
       WHERE id IN (SELECT ${x('id')} FROM json_each(?) j)`).bind(j, j),
     env.DB.prepare(`INSERT INTO venda_itens (venda_id, produto_id, codigo, nome, qtd, venda_cent, custo_cent, bonificado, tabela_cent, a_produzir, personalizado)
@@ -586,6 +592,15 @@ async function buscarVendas(env, filtro, params, vendedor) {
 const listarVendas = (env, q, vendedor = null) => buscarVendas(env, 'v.data BETWEEN ? AND ?', [dataValida(q.get('de')), dataValida(q.get('ate'))], vendedor);
 // Encomendas ainda não entregues, de qualquer data
 const listarProducao = (env, vendedor = null) => buscarVendas(env, "v.status = 'ok' AND v.etapa IN ('fila', 'produzindo', 'pronto')", [], vendedor);
+
+// Vendas confirmadas que ainda não foram pagas, de qualquer data
+const listarReceber = (env, vendedor = null) => buscarVendas(env, "v.status = 'ok' AND v.total_cent > 0 AND v.recebido_em IS NULL", [], vendedor);
+async function mudarRecebimento(env, id, c) { // recebido_em vazio volta para "a receber"
+  const recebido = c.recebido_em ? dataValida(c.recebido_em) : null, vence = c.vence ? dataValida(c.vence) : null;
+  const r = await env.DB.prepare("UPDATE vendas SET recebido_em = ?, vence = ? WHERE id = ? AND status = 'ok' AND total_cent > 0").bind(recebido, vence, id).run();
+  if (!r.meta.changes) throw new Erro(409, 'Este pedido foi cancelado ou não tem valor a receber.');
+  return { ok: true };
+}
 
 async function mudarProducao(env, id, c) {
   const etapa = escolha(c.etapa, ['fila', 'produzindo', 'pronto', 'entregue'], 'etapa');
@@ -720,7 +735,7 @@ async function converterSolicitacao(env, id, c, quem) {
   if (s.status !== 'respondida') throw new Erro(409, 'Este orçamento ainda não está pronto ou já foi encerrado.');
   if (s.validade < dataValida(c.data)) throw new Erro(409, 'A validade deste orçamento passou. Peça ao Jellison para atualizar.');
   return criarVenda(env, {
-    chave, vendedor: s.vendedor, cliente: s.cliente, data: c.data, pagamento: c.pagamento, observacao: c.observacao, total_cent: c.total_cent, a_produzir: c.a_produzir,
+    chave, vendedor: s.vendedor, cliente: s.cliente, data: c.data, pagamento: c.pagamento, observacao: c.observacao, total_cent: c.total_cent, a_produzir: c.a_produzir, a_receber: c.a_receber, vence: c.vence,
     itens: s.itens.filter((i) => i.produto_id).map((i) => ({ produto_id: i.produto_id, qtd: i.qtd })),
   }, quem.gestor, { id, entrega: s.entrega_prevista, linhas: s.itens.filter((i) => !i.produto_id).map((i) => ({ nome: i.nome, q: i.qtd, venda: i.venda_cent, custo: i.custo_cent })) });
 }
@@ -1023,6 +1038,7 @@ async function rotear(req, ambiente) {
     if (rota === 'GET /inicio') return inicioVendedor(env, quem.vendedor);
     if (rota === 'GET /vendas') return listarVendas(env, url.searchParams, quem.vendedor);
     if (rota === 'GET /producao') return listarProducao(env, quem.vendedor);
+    if (rota === 'GET /receber') return listarReceber(env, quem.vendedor);
     if (rota === 'POST /vendas') return criarVenda(env, { ...corpo, vendedor: quem.vendedor, desconto_cent: 0 }, false);
     throw new Erro(403, 'Esta área é só para a gestão.');
   }
@@ -1055,6 +1071,8 @@ async function rotear(req, ambiente) {
   if ((m = /^PUT \/produtos\/(\d+)\/capa$/.exec(rota))) return guardarCapa(env, +m[1], corpo);
   if (rota === 'GET /vendas') return listarVendas(env, url.searchParams);
   if (rota === 'GET /producao') return listarProducao(env);
+  if (rota === 'GET /receber') return listarReceber(env);
+  if ((m = /^PUT \/vendas\/(\d+)\/recebimento$/.exec(rota))) return mudarRecebimento(env, +m[1], corpo);
   if ((m = /^PUT \/vendas\/(\d+)\/producao$/.exec(rota))) return mudarProducao(env, +m[1], corpo);
   if ((m = /^POST \/vendas\/(\d+)\/cancelar$/.exec(rota))) return cancelarVenda(env, +m[1], corpo);
   if ((m = /^PUT \/solicitacoes\/(\d+)\/resposta$/.exec(rota))) return responderSolicitacao(env, +m[1], corpo);

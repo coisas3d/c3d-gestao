@@ -128,7 +128,11 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:.45rem 1rem;margin:0}dt{color
 .so-impressao,.so-celular{display:none}
 /* encomendas: a cor sempre acompanha o texto da etapa */
 tr.sem-estoque td{color:var(--erro)}tr.sem-estoque td:first-child{box-shadow:inset 4px 0 var(--erro)}tr.sem-estoque .fraco{color:inherit}tr.sem-estoque button{color:var(--tinta)}
-.etapa{display:inline-block;padding:.12rem .55rem;border-radius:4px;background:#e6eaef;font-weight:600;font-size:.875rem}.etapa.fila,.etapa.produzindo{color:var(--erro);background:#fae6e4}.etapa.pronto{color:var(--ok);background:#dff1e6}
+.etapa{display:inline-block;padding:.12rem .55rem;border-radius:4px;background:#e6eaef;font-weight:600;font-size:.875rem}.etapa.fila,.etapa.produzindo{color:var(--erro);background:#fae6e4}.etapa.pronto{color:var(--ok);background:#dff1e6}.etapa.receber{color:#7a4300;background:#ffecd6}
+.pendentes{list-style:none;margin:0;padding:0}.pendentes li{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 7rem auto;grid-template-areas:"quem sit valor bts";gap:.5rem 1rem;align-items:center;padding:.75rem 0;border-top:1px solid var(--linha)}
+.pendentes li>:nth-child(1){grid-area:quem;overflow-wrap:anywhere}.pendentes li>:nth-child(2){grid-area:valor;text-align:right;white-space:nowrap}.pendentes li>:nth-child(3){grid-area:sit}.pendentes .botoes{grid-area:bts;display:flex;gap:.5rem;justify-content:flex-end}
+@media(max-width:700px){.pendentes li{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"quem valor" "sit bts"}}
+.soma-receber{margin:0 0 .6rem}.soma-receber strong{font-size:1.45rem}
 .alerta-prod{margin:0;padding:.7rem .9rem;border-left:4px solid var(--erro);background:#fbeceb;color:#7d1a14;border-radius:0 6px 6px 0}
 .obs{margin:0;white-space:pre-line;overflow-wrap:anywhere}
 .hb{display:grid;grid-template-columns:minmax(0,11rem) 1fr 2.5rem;gap:.7rem;align-items:center;padding:.25rem 0}.hb span{overflow-wrap:anywhere;font-size:.93rem}.hb strong{text-align:right}

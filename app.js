@@ -52,7 +52,7 @@ $('#conta').innerHTML = `${traco('<circle cx="12" cy="8" r="4"/><path d="M4.5 20
 })();
 let E = { produtos: [], clientes: [], vendedores: [], pagamentos: [] };
 let pedido = pedidoNovo();
-function pedidoNovo() { return { vendedor: '', cliente: '', data: hoje(), pagamento: '', desconto: '', motivo: '', observacao: '', dataEscolhida: false, itens: new Map(), bonus: new Map(), chave: '' }; }
+function pedidoNovo() { return { vendedor: '', cliente: '', data: hoje(), pagamento: '', quando: '', vence: '', desconto: '', motivo: '', observacao: '', dataEscolhida: false, itens: new Map(), bonus: new Map(), chave: '' }; }
 
 // Lê "1.234,56", "12,5" ou "12.5" e devolve centavos (NaN se inválido)
 function centavos(v) {
@@ -260,6 +260,7 @@ function telaVender() {
       <label id="c-motivo" hidden>Motivo da bonificação <input name="motivo" maxlength="200" list="motivos" placeholder="Ex.: presente, brinde, troca" value="${esc(pedido.motivo)}"></label>
       <datalist id="motivos"><option value="Presente"><option value="Brinde na compra"><option value="Divulgação ou parceria"><option value="Compensação por problema"></datalist>
       <fieldset id="c-pag"><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, pedido.pagamento)}</fieldset>
+      <div class="pilha" id="c-rec">${camposReceber(pedido.quando, pedido.vence)}</div>
       <label>Observação (opcional) <textarea name="observacao" rows="3" maxlength="1000" placeholder="Ex.: cor azul, entregar até 10/01">${esc(pedido.observacao)}</textarea></label>
       <p class="alerta-prod" id="a-prod" hidden></p>
       <div class="fecho pilha"><div class="total"><span>Total do pedido</span><strong class="num" id="total"></strong></div>
@@ -274,7 +275,8 @@ function telaVender() {
   const f = $('#f-venda');
   f.oninput = (ev) => {
     $('.erro', f).textContent = '';
-    if (['vendedor', 'cliente', 'data', 'pagamento', 'desconto', 'motivo', 'observacao'].includes(ev.target.name)) pedido[ev.target.name] = ev.target.value;
+    if (['vendedor', 'cliente', 'data', 'pagamento', 'quando', 'vence', 'desconto', 'motivo', 'observacao'].includes(ev.target.name)) pedido[ev.target.name] = ev.target.value;
+    if (ev.target.name === 'quando') mostrarVence(f, pedido.quando);
     if (ev.target.name === 'desconto') mostrarTotal();
     if (ev.target.name === 'data') pedido.dataEscolhida = pedido.data !== hoje();
     if (ev.target.name === 'data' && pedido.data) { conferirItens(); listarParaVenda(); mostrarCarrinho(); }
@@ -344,6 +346,7 @@ function mostrarTotal() {
   $('#total').textContent = reais(Math.max(0, totais().total));
   const n = soma(itensPedido(), (i) => i.q);
   $('#barra-pedido').innerHTML = n ? `<span>${n} ${n > 1 ? 'peças' : 'peça'}<br><strong class="num">${reais(Math.max(0, totais().total))}</strong></span><button type="button" class="principal" id="ver-pedido">Ver pedido</button>` : '';
+  $('#c-rec').hidden = n > 0 && !(totais().total > 0); // de graça: não há o que receber
   $('#a-prod').hidden = !aProduzir(); $('#a-prod').textContent = AVISO;
   if (E.vendedor) return;
   $('#c-motivo').hidden = !pedido.bonus.size;
@@ -361,17 +364,17 @@ function conferirPedido() {
   pedido.cliente = pedido.cliente.trim(); acertarData();
   const falta = !pedido.vendedor ? 'Escolha o vendedor.' : !pedido.cliente ? 'Informe o nome do cliente.' : !pedido.data ? 'Informe a data da venda.'
     : !pedido.itens.size ? 'Adicione pelo menos um produto.' : pedido.bonus.size && !pedido.motivo.trim() ? 'Informe o motivo da bonificação.' : !pedido.pagamento && !soBonus() ? 'Escolha a forma de pagamento.'
-      : isNaN(t.desc) ? 'Desconto inválido.' : t.total < 0 ? 'O desconto é maior que o pedido.' : '';
+      : isNaN(t.desc) ? 'Desconto inválido.' : t.total < 0 ? 'O desconto é maior que o pedido.' : t.total ? faltaReceber(pedido.quando, pedido.vence, pedido.data) : '';
   erro.textContent = falta;
   if (falta) { erro.scrollIntoView({ block: 'nearest' }); return; }
   // A mesma chave vale para reenvios do mesmo pedido: evita venda duplicada se a internet cair.
-  const corpo = { vendedor: pedido.vendedor, cliente: pedido.cliente, data: pedido.data, pagamento: pedido.pagamento, desconto_cent: t.desc, total_cent: t.total, observacao: pedido.observacao.trim(), a_produzir: aProduzir(),
+  const corpo = { vendedor: pedido.vendedor, cliente: pedido.cliente, data: pedido.data, pagamento: pedido.pagamento, desconto_cent: t.desc, total_cent: t.total, observacao: pedido.observacao.trim(), a_produzir: aProduzir(), ...(t.total ? corpoReceber(pedido.quando, pedido.vence) : {}),
     itens: itensPedido().map((i) => ({ produto_id: i.p.id, qtd: i.q, bonus: i.b })), ...(pedido.bonus.size ? { motivo_bonificacao: pedido.motivo.trim() } : {}), ...(pedido.loja ? { loja_id: pedido.loja.id } : {}) };
   // saldo e preço ficam fora: eles mudam quando o pedido já foi gravado e só a resposta se perdeu
   const assinatura = JSON.stringify({ ...corpo, a_produzir: 0, total_cent: 0 });
   if (pedido.assinatura !== assinatura) { pedido.assinatura = assinatura; pedido.chave = crypto.randomUUID(); }
   janela(`<h2>${E.teste ? 'Confirmar pedido de teste?' : 'Confirmar este pedido?'}</h2>${E.teste ? '<p class="alerta-prod">Modo de teste: este pedido será apagado depois.</p>' : ''}
-    <dl><dt>Vendedor</dt><dd>${esc(pedido.vendedor)}</dd><dt>Cliente</dt><dd>${esc(pedido.cliente)}</dd><dt>Data</dt><dd>${dataBR(pedido.data)}${pedido.data !== hoje() ? '<br><span class="baixo">Atenção: não é a data de hoje</span>' : ''}</dd><dt>Pagamento</dt><dd>${soBonus() ? 'Bonificação' : esc(pedido.pagamento)}</dd>${pedido.bonus.size ? `<dt>Motivo da bonificação</dt><dd>${esc(pedido.motivo)}</dd>` : ''}</dl>
+    <dl><dt>Vendedor</dt><dd>${esc(pedido.vendedor)}</dd><dt>Cliente</dt><dd>${esc(pedido.cliente)}</dd><dt>Data</dt><dd>${dataBR(pedido.data)}${pedido.data !== hoje() ? '<br><span class="baixo">Atenção: não é a data de hoje</span>' : ''}</dd><dt>Pagamento</dt><dd>${soBonus() ? 'Bonificação' : esc(pedido.pagamento)}</dd>${t.total ? `<dt>Recebimento</dt><dd>${pedido.quando === JA ? 'Já recebido' : `A receber${pedido.vence ? ` em ${dataBR(pedido.vence)}` : ', sem data combinada'}`}</dd>` : ''}${pedido.bonus.size ? `<dt>Motivo da bonificação</dt><dd>${esc(pedido.motivo)}</dd>` : ''}</dl>
     <table><tbody>${itensPedido().map((i) => (i.q > i.b ? `<tr><td>${i.q - i.b} × ${esc(i.p.nome)}</td><td class="n">${reais(i.p.venda_cent * (i.q - i.b))}</td></tr>` : '') + (i.b ? `<tr><td>${i.b} × ${esc(i.p.nome)}</td><td class="n baixo">Bonificação</td></tr>` : '')).join('')}
     ${t.desc ? `<tr><td>Desconto</td><td class="n">− ${reais(t.desc)}</td></tr>` : ''}</tbody></table>
     <div class="total"><span>Total</span><strong class="num">${reais(t.total)}</strong></div>
@@ -455,10 +458,11 @@ function mostrarProducao() {
 function telaVendas() {
   $('#tela').innerHTML = `<div class="topo"><h1>${E.vendedor ? 'Minhas vendas' : 'Relatório de vendas'}</h1>${botoesRelatorio}</div>
   ${blocoLoja()}<section id="prod" class="cartao" style="margin-bottom:1rem"><p class="fraco" style="margin:0">Carregando...</p></section>
+  <section id="receber" class="cartao" style="margin-bottom:1rem"><p class="fraco" style="margin:0">Carregando...</p></section>
   <form id="filtros" class="cartao grade nao-imprimir">${camposPeriodo()}
     <label ${E.vendedor ? 'hidden' : ''}>Vendedor <select name="vendedor">${opcoes(E.vendedores.map((v) => [v, v]), 'Todos')}</select></label>
     ${campoCategoria()}<label>Produto <select name="produto">${produtosOpc()}</select></label>
-    <label>Pagamento <select name="pagamento">${opcoes([...E.pagamentos, 'Bonificação'].map((v) => [v, v]), 'Todos')}</select></label>
+    <label>Pagamento <select name="pagamento">${opcoes([...E.pagamentos, 'Bonificação'].map((v) => [v, v]), 'Todos')}</select></label>${campoRecebimento()}
     <label>Cliente <input name="cliente" type="search" placeholder="Parte do nome"></label>
     <label ${E.vendedor ? 'hidden' : ''}>Bonificação <select name="bonus"><option value="">Mostrar tudo</option><option value="1">Só bonificações</option><option value="0">Sem bonificações</option></select></label>
     <label>Situação <select name="status"><option value="ok">Confirmadas</option><option value="cancelada">Canceladas</option><option value="">Todas</option></select></label>
@@ -466,10 +470,14 @@ function telaVendas() {
   </form><div id="res"><p class="vazio">Carregando...</p></div>`;
   $('#imprimir').onclick = () => print();
   $('#csv').onclick = () => baixarCSV(`vendas_${periodo.de}_a_${periodo.ate}.csv`, [
-    ['Pedido', 'Data', 'Vendedor', 'Cliente', 'Pagamento', 'Situação', 'Código', 'Produto', 'Categoria', 'Quantidade', 'Preço unitário', 'Desconto', 'Total líquido', ...(E.vendedor ? [] : ['Custo', 'Lucro']), 'Bonificação', 'Preço normal', 'Motivo da bonificação', 'Etapa', 'Falta produzir', 'Entrega prevista', 'Observação'],
+    ['Pedido', 'Data', 'Vendedor', 'Cliente', 'Pagamento', 'Situação', 'Código', 'Produto', 'Categoria', 'Quantidade', 'Preço unitário', 'Desconto', 'Total líquido', ...(E.vendedor ? [] : ['Custo', 'Lucro']), 'Bonificação', 'Preço normal', 'Motivo da bonificação', 'Etapa', 'Falta produzir', 'Entrega prevista', 'Observação', 'Recebimento', 'Data combinada', 'Recebido em'],
     ...linhasFiltradas().map(({ v, i, liq }) => [v.id, dataBR(v.data), v.vendedor, v.cliente, v.pagamento, v.status === 'ok' ? 'Confirmada' : 'Cancelada', i.codigo || 'Sob medida', i.nome, categoriaDaLinha({ i }), i.qtd,
-      decimal(i.venda_cent), decimal(i.venda_cent * i.qtd - liq), decimal(liq), ...(E.vendedor ? [] : [decimal(i.custo_cent * i.qtd), decimal(liq - i.custo_cent * i.qtd)]), i.bonificado ? 'Sim' : 'Não', decimal(cheio(i)), i.bonificado ? v.motivo_bonificacao : '', ETAPAS[v.etapa] || 'Pronta entrega', i.a_produzir, v.entrega_prevista ? dataBR(v.entrega_prevista) : '', v.observacao || ''])]);
-  $('#tela').onclick = (ev) => { const b = ev.target.closest('[data-venda]'); if (b) verVenda([...vendas, ...producao].find((v) => v.id === +b.dataset.venda)); };
+      decimal(i.venda_cent), decimal(i.venda_cent * i.qtd - liq), decimal(liq), ...(E.vendedor ? [] : [decimal(i.custo_cent * i.qtd), decimal(liq - i.custo_cent * i.qtd)]), i.bonificado ? 'Sim' : 'Não', decimal(cheio(i)), i.bonificado ? v.motivo_bonificacao : '', ETAPAS[v.etapa] || 'Pronta entrega', i.a_produzir, v.entrega_prevista ? dataBR(v.entrega_prevista) : '', v.observacao || '', recebTexto(v), v.vence ? dataBR(v.vence) : '', recebida(v) ? dataBR(v.recebido_em) : ''])]);
+  $('#tela').onclick = (ev) => {
+    const b = ev.target.closest('[data-venda],[data-recebi]'); if (!b) return;
+    if (b.dataset.recebi) marcarRecebido(receber.find((v) => v.id === +b.dataset.recebi)); else verVenda([...vendas, ...producao, ...receber].find((v) => v.id === +b.dataset.venda));
+  };
+  carregarReceber();
   ligarLoja();
   const caixa = $('#prod');
   api('GET', '/producao').then((r) => { producao = r.vendas; if (caixa.isConnected) mostrarProducao(); }).catch((e) => { if (caixa.isConnected) caixa.innerHTML = `<p class="erro">${esc(e.message)}</p>`; });
@@ -491,7 +499,7 @@ function linhasDaVenda(v) {
 const porId = (id) => E.produtos.find((p) => p.id === id);
 function linhasFiltradas() {
   const f = $('#filtros'), cli = semAcento(f.cliente.value.trim());
-  return vendas.filter((v) => (!f.vendedor.value || v.vendedor === f.vendedor.value) && (!f.pagamento.value || v.pagamento === f.pagamento.value) &&
+  return vendas.filter((v) => (!f.vendedor.value || v.vendedor === f.vendedor.value) && (!f.pagamento.value || v.pagamento === f.pagamento.value) && FILTRO_REC[f.recebimento.value](v) &&
     (!f.status.value || v.status === f.status.value) && (!cli || semAcento(v.cliente).includes(cli)))
     .flatMap(linhasDaVenda).filter((l) => (!f.produto.value || l.i.produto_id === +f.produto.value) && naCategoria(porId(l.i.produto_id), f.categoria?.value) && (!f.bonus.value || l.i.bonificado === +f.bonus.value));
 }
@@ -512,10 +520,10 @@ function mostrarVendas() {
   const grupo = (tit, col, g) => `<section class="cartao"><h2>${tit}</h2>${tabela([col, '#Itens', '#Vendido', ...(E.vendedor ? [] : ['#Lucro'])], g.map((x) => `<tr><td>${esc(x.nome)}<div class="barra" style="width:${g[0].liq > 0 ? 100 * x.liq / g[0].liq : 0}%"></div></td><td class="n">${x.qtd}</td><td class="n">${reais(x.liq)}</td>${E.vendedor ? '' : `<td class="n">${reais(x.liq - x.custo)}</td>`}</tr>`), 'Sem dados.')}</section>`;
   const texto = (n) => f[n].selectedOptions[0].textContent;
   // no acesso por link, a lista é mais curta e vem antes dos gráficos
-  const dela = () => `<section class="cartao" style="margin:1rem 0"><h2>Pedidos</h2>${tabela(['Pedido', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${classeLinha(v)}"><td><b>${esc(v.cliente)}</b><br><span class="fraco pequeno">Nº ${v.id} · ${dataBR(v.data)}</span>${v.etapa ? `<br>${etapaHTML(v)}` : ''}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda neste período.')}</section>`;
-  const pedidos = `<section class="cartao"><h2>Pedidos</h2>${tabela(['Nº', 'Data', 'Cliente', ...(E.vendedor ? [] : ['Vendedor']), 'Pagamento', 'Entrega', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${classeLinha(v)}"><td>${v.id}</td><td>${dataBR(v.data)}</td><td>${esc(v.cliente)}</td>${E.vendedor ? '' : `<td>${esc(v.vendedor)}</td>`}<td>${esc(v.pagamento)}</td><td>${etapaHTML(v) || (v.status === 'ok' ? 'Pronta entrega' : '')}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda com estes filtros.')}</section>`;
-  $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}. Vendedor: ${esc(texto('vendedor'))}. Categoria: ${f.categoria ? esc(texto('categoria')) : 'Todas'}. Produto: ${esc(texto('produto'))}. Pagamento: ${esc(texto('pagamento'))}. Cliente: ${esc(f.cliente.value || 'Todos')}. Bonificação: ${esc(texto('bonus'))}. Situação: ${esc(texto('status'))}.</p>` +
-    (L.length ? kpi([['Total vendido', reais(fat)], ...(E.vendedor ? [] : [['Lucro', reais(fat - custo)], ['Margem de lucro', pct((fat - custo) / fat)]]), ['Pedidos', new Set(L.map((l) => l.v.id)).size], ['Valor médio por pedido', reais(pagos.size ? Math.round(fat / pagos.size) : 0)], ['Itens vendidos', soma(L, (l) => (l.i.bonificado ? 0 : l.i.qtd))],
+  const dela = () => `<section class="cartao" style="margin:1rem 0"><h2>Pedidos</h2>${tabela(['Pedido', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${classeLinha(v)}"><td><b>${esc(v.cliente)}</b><br><span class="fraco pequeno">Nº ${v.id} · ${dataBR(v.data)}</span>${v.etapa ? `<br>${etapaHTML(v)}` : ''}${recebHTML(v) ? `<br>${recebHTML(v)}` : ''}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda neste período.')}</section>`;
+  const pedidos = `<section class="cartao"><h2>Pedidos</h2>${tabela(['Nº', 'Data', 'Cliente', ...(E.vendedor ? [] : ['Vendedor']), 'Pagamento', 'Entrega', '#Total', ''], vendas.filter((v) => ped.has(v.id)).map((v) => `<tr class="${classeLinha(v)}"><td>${v.id}</td><td>${dataBR(v.data)}</td><td>${esc(v.cliente)}</td>${E.vendedor ? '' : `<td>${esc(v.vendedor)}</td>`}<td>${esc(v.pagamento)}${recebHTML(v) ? `<br>${recebHTML(v)}` : ''}</td><td>${etapaHTML(v) || (v.status === 'ok' ? 'Pronta entrega' : '')}</td><td class="n">${reais(v.total_cent)}</td><td class="n"><button data-venda="${v.id}">Ver</button></td></tr>`), 'Nenhuma venda com estes filtros.')}</section>`;
+  $('#res').innerHTML = `<p class="so-impressao">Período: ${dataBR(periodo.de)} a ${dataBR(periodo.ate)}. Vendedor: ${esc(texto('vendedor'))}. Categoria: ${f.categoria ? esc(texto('categoria')) : 'Todas'}. Produto: ${esc(texto('produto'))}. Pagamento: ${esc(texto('pagamento'))}. Recebimento: ${esc(texto('recebimento'))}. Cliente: ${esc(f.cliente.value || 'Todos')}. Bonificação: ${esc(texto('bonus'))}. Situação: ${esc(texto('status'))}.</p>` +
+    (L.length ? kpi([['Total vendido', reais(fat)], ['Recebido', reais(soma(L, (l) => (recebida(l.v) ? l.liq : 0)))], ['A receber', reais(soma(L, (l) => (aReceber(l.v) ? l.liq : 0)))], ...(E.vendedor ? [] : [['Lucro', reais(fat - custo)], ['Margem de lucro', pct((fat - custo) / fat)]]), ['Pedidos', new Set(L.map((l) => l.v.id)).size], ['Valor médio por pedido', reais(pagos.size ? Math.round(fat / pagos.size) : 0)], ['Itens vendidos', soma(L, (l) => (l.i.bonificado ? 0 : l.i.qtd))],
       ...(B.length ? [['Itens bonificados', soma(B, (l) => l.i.qtd)], ...(E.vendedor ? [] : [['Custo das bonificações', reais(soma(B, (l) => l.i.custo_cent * l.i.qtd))]])] : [])]) +
     (E.vendedor ? dela() : '') + `<section class="cartao">${grafico(L)}</section><div class="duas">
      ${grupo('Por produto', 'Produto', agrupar(L, (l) => l.i.produto_id || l.i.nome, (l) => l.i.nome))}${categorias().length ? grupo('Por categoria', 'Categoria', agrupar(L, categoriaDaLinha, categoriaDaLinha)) : ''}${E.vendedor ? '' : grupo('Por vendedor', 'Vendedor', agrupar(L, (l) => l.v.vendedor, (l) => l.v.vendedor))}
@@ -572,7 +580,7 @@ function verVenda(v) {
     ${v.motivo_bonificacao ? `<dt>Motivo da bonificação</dt><dd>${esc(v.motivo_bonificacao)}</dd>` : ''}${ok ? '' : `<dt>Cancelado porque</dt><dd>${esc(v.motivo_cancelamento)}</dd>`}</dl>
     <table><tbody>${v.itens.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}${i.a_produzir && ok ? `<br><span class="zero pequeno">${i.a_produzir} para produzir</span>` : ''}</td>${i.bonificado ? '<td class="n baixo">Bonificação</td>' : `<td class="n">${reais(i.venda_cent * i.qtd)}</td>`}</tr>`).join('')}${v.desconto_cent ? `<tr><td>Desconto</td><td class="n">− ${reais(v.desconto_cent)}</td></tr>` : ''}</tbody></table>
     <div class="total"><span>Total</span><strong class="num">${reais(v.total_cent)}</strong></div>
-    ${v.observacao ? `<p class="obs"><b>Observação:</b> ${esc(v.observacao)}</p>` : ''}${v.aviso && semEstoque(v) && !v.entrega_prevista ? `<p class="alerta-prod">${esc(v.aviso)}</p>` : ''}${blocoProducao(v)}${v.solicitacao_id ? '<button type="button" id="ver-sol">Ver fotos e medidas da peça</button>' : ''}
+    ${v.observacao ? `<p class="obs"><b>Observação:</b> ${esc(v.observacao)}</p>` : ''}${v.aviso && semEstoque(v) && !v.entrega_prevista ? `<p class="alerta-prod">${esc(v.aviso)}</p>` : ''}${blocoReceber(v)}${blocoProducao(v)}${v.solicitacao_id ? '<button type="button" id="ver-sol">Ver fotos e medidas da peça</button>' : ''}
     ${ok ? `<a class="botao claro" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(mensagemPedido(v))}">Enviar ao cliente no WhatsApp</a>` : ''}
     ${podeCancelar ? '<label class="motivo" hidden>Motivo do cancelamento <input name="motivo" maxlength="200"></label>' : ''}
     <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${podeCancelar ? '<button class="perigo">Cancelar pedido</button>' : !ok && !E.vendedor ? '<button type="button" class="perigo" id="apagar">Era teste: apagar</button>' : ''}</div>`, async (f) => {
@@ -582,7 +590,7 @@ function verVenda(v) {
     await api('POST', `/vendas/${v.id}/cancelar`, { motivo: f.motivo.value, data: hoje() });
     avisar(`Pedido nº ${v.id} cancelado.`); navegar();
   });
-  ligarProducao(f, v);
+  ligarReceber(f, v); ligarProducao(f, v);
   if (!ok && !E.vendedor) $('#apagar', f).onclick = () => { $('#dlg').close(); apagarRegistro('vendas', v.id, 'o pedido'); };
   if (v.solicitacao_id) $('#ver-sol', f).onclick = () => { $('#dlg').close(); verSolicitacao(v.solicitacao_id); };
   if (!podeCancelar) f.onsubmit = (ev) => { ev.preventDefault(); $('#dlg').close(); };

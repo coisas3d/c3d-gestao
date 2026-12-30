@@ -29,6 +29,7 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 - **Orçar:** calcula o preço da peça, gera a mensagem para o cliente e guarda os orçamentos. Os custos ficam em Parâmetros, no banco, e não neste repositório.
 - **Peças sob medida (em Orçar):** o vendedor solicita com fotos e medidas, a gestão responde com custo, preço e imagem, e o vendedor transforma em pedido de produção.
 - **Vendas:** relatórios com filtros, e cancelamento de pedido (os itens voltam para o estoque).
+- **A receber:** ao concluir o pedido, informa se já foi pago ou a data combinada. Em Vendas, a lista A receber mostra o que falta, com filtro e o botão **Recebi**. Só a gestão marca o recebimento.
 - **Estoque:** cadastro, entradas, saídas, contagem e importação de CSV.
 - **Categorias:** criadas no botão Categorias do Estoque, onde também se marca os produtos de cada uma. Filtram Vender, Vendas, Estoque e Movimentos.
 - **Vitrine (pasta `loja`):** página pública onde o cliente escolhe e envia o pedido, sem login. O servidor só entrega produtos marcados para aparecer, sem custo nem quantidade. O pedido só vira venda quando a gestão confirma em Vendas.
