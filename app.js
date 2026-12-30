@@ -176,7 +176,7 @@ async function navegar() {
   const minha = ++vez;
   try {
     await recarregar();
-    if (minha === vez) { TELAS[nome](); if (nome !== telaAtual) scrollTo(0, 0); telaAtual = nome; }
+    if (minha === vez) { if (nome !== 'vender') { passo = 'produtos'; document.body.classList.remove('no-pedido'); } TELAS[nome](); if (nome !== telaAtual) scrollTo(0, 0); telaAtual = nome; }
   } catch (e) { if (token && minha === vez) $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
 }
 addEventListener('hashchange', navegar);
@@ -226,6 +226,19 @@ function telaConsulta() {
 // ---------- vender ----------
 // a data só fica diferente de hoje se a pessoa escolheu: o aplicativo pode passar a noite aberto
 function acertarData() { if (!pedido.dataEscolhida && pedido.data !== hoje()) { pedido.data = hoje(); const c = $('#f-venda [name=data]'); if (c) c.value = pedido.data; } }
+// No celular a venda tem dois passos: escolher os produtos e fechar o pedido. No computador os dois ficam lado a lado.
+let passo = 'produtos';
+function mudarPasso(v, historico = true) {
+  if (v === passo) return;
+  passo = v;
+  document.body.classList.toggle('no-pedido', v === 'pedido');
+  const d = $('.venda'); if (d) d.dataset.passo = v;
+  // o botão Voltar do aparelho sai do pedido e volta para os produtos
+  if (historico) { if (v === 'pedido') history.pushState({ pedido: 1 }, ''); else if (history.state?.pedido) history.back(); }
+  scrollTo(0, 0);
+}
+addEventListener('popstate', () => { if (passo === 'pedido' && !history.state?.pedido) mudarPasso('produtos', false); });
+document.addEventListener('click', (ev) => { if (ev.target.closest('nav a[href="#vender"]')) mudarPasso('produtos'); });
 function telaVender() {
   acertarData();
   if (E.vendedor) pedido.vendedor = E.vendedor;
@@ -233,28 +246,33 @@ function telaVender() {
   $('#tela').innerHTML = `
   <div class="topo"><h1>${E.vendedor ? `Olá, ${esc(E.vendedor)}` : 'Nova venda'}</h1></div>
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
-  <div class="venda">
-    <section class="cartao"><h2>Produtos</h2>
+  <div class="venda" data-passo="${passo}">
+    <section class="cartao escolher"><h2>Produtos</h2>
       <div class="busca-ordem"><label>Buscar <input id="busca" type="search" placeholder="Código ou nome"></label>${campoCatLista()}${campoOrdem()}</div>
       <ul class="lista" id="lista"></ul></section>
     <form id="f-venda" class="cartao pilha" novalidate>
+      <button type="button" class="so-celular" id="mais-produtos">Voltar aos produtos</button>
       <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedor ? [E.vendedor] : E.vendedores, pedido.vendedor)}</fieldset>
       <label>Cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(pedido.cliente)}"></label>
       <label>Data da venda <input type="date" name="data" value="${pedido.data}"></label>
-      <div><h2>Itens do pedido</h2><ul class="carrinho" id="carrinho"></ul></div>
+      <div class="itens-pedido"><h2>Itens do pedido</h2><ul class="carrinho" id="carrinho"></ul></div>
       ${E.vendedor ? '' : `<label id="c-desc">Desconto (R$) <input name="desconto" inputmode="decimal" placeholder="0,00" value="${esc(pedido.desconto)}"></label>`}
       <label id="c-motivo" hidden>Motivo da bonificação <input name="motivo" maxlength="200" list="motivos" placeholder="Ex.: presente, brinde, troca" value="${esc(pedido.motivo)}"></label>
       <datalist id="motivos"><option value="Presente"><option value="Brinde na compra"><option value="Divulgação ou parceria"><option value="Compensação por problema"></datalist>
       <fieldset id="c-pag"><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, pedido.pagamento)}</fieldset>
       <label>Observação (opcional) <textarea name="observacao" rows="3" maxlength="1000" placeholder="Ex.: cor azul, entregar até 10/01">${esc(pedido.observacao)}</textarea></label>
       <p class="alerta-prod" id="a-prod" hidden></p>
-      <div class="total"><span>Total do pedido</span><strong class="num" id="total"></strong></div>
+      <div class="fecho pilha"><div class="total"><span>Total do pedido</span><strong class="num" id="total"></strong></div>
       <p class="erro" role="alert"></p>
-      <button class="principal">Finalizar pedido</button>
+      <button class="principal">Finalizar pedido</button></div>
     </form>
+    <div class="barra-pedido so-celular" id="barra-pedido"></div>
   </div>`;
+  $('#mais-produtos').onclick = () => mudarPasso('produtos');
+  $('#barra-pedido').onclick = (ev) => { if (ev.target.closest('button')) mudarPasso('pedido'); };
   const f = $('#f-venda');
   f.oninput = (ev) => {
+    $('.erro', f).textContent = '';
     if (['vendedor', 'cliente', 'data', 'pagamento', 'desconto', 'motivo', 'observacao'].includes(ev.target.name)) pedido[ev.target.name] = ev.target.value;
     if (ev.target.name === 'desconto') mostrarTotal();
     if (ev.target.name === 'data') pedido.dataEscolhida = pedido.data !== hoje();
@@ -265,6 +283,8 @@ function telaVender() {
   ligarCategoria(() => { listarParaVenda(); $('#lista').scrollTop = 0; });
   $('[name=ordem]').onchange = (ev) => { mudarOrdem(ev.target.value); listarParaVenda(); $('#lista').scrollTop = 0; };
   $('#lista').onclick = (ev) => {
+    const n = ev.target.closest('[data-n]');
+    if (n) { mudarQtd(+n.dataset.p, (pedido.itens.get(+n.dataset.p) || 0) + +n.dataset.n); return; }
     const b = ev.target.closest('button[data-id]'); if (!b) return;
     if (ev.target.closest('.mini')) { verDetalhes(+b.dataset.id); return; } // tocar na foto amplia; no resto da linha, inclui
     mudarQtd(+b.dataset.id, (pedido.itens.get(+b.dataset.id) || 0) + 1);
@@ -306,9 +326,9 @@ function listarParaVenda() {
   const t = semAcento($('#busca').value.trim());
   const l = ordenar(E.produtos.filter((p) => aVenda(p, pedido.data || hoje()) && naCategoria(p, catAtual) && (!t || semAcento(p.nome).includes(t) || String(p.codigo).includes(t))));
   $('#lista').innerHTML = l.map((p) => {
-    const s = p.estoque - (pedido.itens.get(p.id) || 0);
-    return `<li><button type="button" data-id="${p.id}" ${!p.venda_cent ? 'disabled' : ''}>${foto(p)}<b>${esc(p.nome)}</b><b class="num dir">${reais(p.venda_cent)}</b>
-      <span class="fraco pequeno">Cód. ${p.codigo}${tamanho(p) ? ` · ${tamanho(p)}` : ''}</span><span class="pequeno dir ${!p.venda_cent ? 'zero' : p.personalizado || s < 1 ? 'baixo' : classeSaldo(p, s)}">${!p.venda_cent ? 'Falta o valor de venda' : p.personalizado ? 'Personalizado: por encomenda' : s < 1 ? 'Por encomenda' : `Saldo: ${s}`}</span></button>${botaoDetalhes(p)}</li>`;
+    const q = pedido.itens.get(p.id) || 0, s = p.estoque - q;
+    return `<li class="${q ? 'escolhido' : ''}"><button type="button" data-id="${p.id}" ${!p.venda_cent ? 'disabled' : ''}>${foto(p)}<b>${esc(p.nome)}</b><b class="num dir">${reais(p.venda_cent)}</b>
+      <span class="fraco pequeno">Cód. ${p.codigo}${tamanho(p) ? ` · ${tamanho(p)}` : ''}</span><span class="pequeno dir ${!p.venda_cent ? 'zero' : p.personalizado || s < 1 ? 'baixo' : classeSaldo(p, s)}">${!p.venda_cent ? 'Falta o valor de venda' : p.personalizado ? 'Personalizado: por encomenda' : s < 1 ? 'Por encomenda' : `Saldo: ${s}`}</span></button>${botaoDetalhes(p)}${!p.venda_cent ? '' : `<span class="por-tirar so-celular">${q ? `<button type="button" data-p="${p.id}" data-n="-1" aria-label="Tirar uma peça de ${esc(p.nome)}">−</button><b class="num" aria-label="${q} no pedido">${q}</b><button type="button" data-p="${p.id}" data-n="1" aria-label="Pôr mais uma peça de ${esc(p.nome)}">+</button>` : `<button type="button" class="por" data-p="${p.id}" data-n="1" aria-label="Pôr ${esc(p.nome)} no pedido">Adicionar</button>`}</span>`}</li>`;
   }).join('') || `<li class="vazio">${E.produtos.length ? 'Nenhum produto encontrado.' : 'Cadastre os produtos na tela Estoque.'}</li>`;
 }
 const itensPedido = () => [...pedido.itens].map(([id, q]) => ({ p: E.produtos.find((x) => x.id === id), q, b: pedido.bonus.get(id) || 0 }));
@@ -321,6 +341,8 @@ function totais() {
 }
 function mostrarTotal() {
   $('#total').textContent = reais(Math.max(0, totais().total));
+  const n = soma(itensPedido(), (i) => i.q);
+  $('#barra-pedido').innerHTML = n ? `<span>${n} ${n > 1 ? 'peças' : 'peça'}<br><strong class="num">${reais(Math.max(0, totais().total))}</strong></span><button type="button" class="principal" id="ver-pedido">Ver pedido</button>` : '';
   $('#a-prod').hidden = !aProduzir(); $('#a-prod').textContent = AVISO;
   if (E.vendedor) return;
   $('#c-motivo').hidden = !pedido.bonus.size;
@@ -340,7 +362,7 @@ function conferirPedido() {
     : !pedido.itens.size ? 'Adicione pelo menos um produto.' : pedido.bonus.size && !pedido.motivo.trim() ? 'Informe o motivo da bonificação.' : !pedido.pagamento && !soBonus() ? 'Escolha a forma de pagamento.'
       : isNaN(t.desc) ? 'Desconto inválido.' : t.total < 0 ? 'O desconto é maior que o pedido.' : '';
   erro.textContent = falta;
-  if (falta) return;
+  if (falta) { erro.scrollIntoView({ block: 'nearest' }); return; }
   // A mesma chave vale para reenvios do mesmo pedido: evita venda duplicada se a internet cair.
   const corpo = { vendedor: pedido.vendedor, cliente: pedido.cliente, data: pedido.data, pagamento: pedido.pagamento, desconto_cent: t.desc, total_cent: t.total, observacao: pedido.observacao.trim(), a_produzir: aProduzir(),
     itens: itensPedido().map((i) => ({ produto_id: i.p.id, qtd: i.q, bonus: i.b })), ...(pedido.bonus.size ? { motivo_bonificacao: pedido.motivo.trim() } : {}) };
@@ -358,7 +380,7 @@ function conferirPedido() {
     try { r = await api('POST', '/vendas', { ...corpo, chave: pedido.chave }); } catch (e) { navegar(); throw new Error(/^Sem conexão/.test(e.message) ? 'A internet falhou. Toque de novo em "Sim, confirmar": o pedido não sai repetido.' : e.message); } // atualiza os saldos por trás da janela
     const vendedor = pedido.vendedor;
     pedido = pedidoNovo(); pedido.vendedor = vendedor;
-    scrollTo(0, 0);
+    mudarPasso('produtos'); scrollTo(0, 0);
     avisar(`Pedido nº ${r.id} gravado: ${reais(r.total_cent)}.${r.etapa ? ' Entrou na fila de produção.' : ''}`);
     navegar();
   });

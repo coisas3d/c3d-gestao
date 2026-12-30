@@ -30,7 +30,7 @@ const nomeArquivo = (p, m, i) => `${semAcento(p.nome).replace(/[^a-z0-9]+/g, '-'
 
 // ---------- tela de detalhes ----------
 document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-det]'); if (b) verDetalhes(+b.dataset.det); });
-const botaoDetalhes = (p) => `<button type="button" class="ver" data-det="${p.id}" aria-label="Ver detalhes de ${esc(p.nome)}">${p.videos ? 'Ver detalhes e vídeo' : 'Ver detalhes'}</button>`;
+const botaoDetalhes = (p) => `<button type="button" class="ver" data-det="${p.id}" aria-label="Ver detalhes de ${esc(p.nome)}">${p.videos ? 'Ver detalhes<span> e vídeo</span>' : 'Ver detalhes'}</button>`;
 async function verDetalhes(id) {
   const p = porId(id); if (!p || $('dialog.detalhes')) return;
   const vendendo = telaAtual === 'vender', podeVender = p.venda_cent && aVenda(p, pedido.data || hoje());
