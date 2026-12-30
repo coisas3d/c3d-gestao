@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="C3D Gestão">
 <link rel="preload" href="fonte/archivo.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="estilo.css?v=22">
+<link rel="stylesheet" href="estilo.css?v=23">
 </head>
 <body>
 <main id="login" hidden>
@@ -37,20 +37,23 @@
   <div id="faixa-teste" class="nao-imprimir" role="status" hidden></div>
   <section id="convite" class="nao-imprimir" hidden><img src="img/icone-192.png" alt="" width="56" height="56"><div><b>Coloque a Coisas 3D na tela do celular</b><br><span class="pequeno">Abra tocando no ícone, sem procurar o link.</span></div>
     <div class="acoes"><button type="button" id="convite-nao">Agora não</button><button type="button" id="convite-sim" class="principal">Instalar</button></div></section>
+  <section id="convite-avisos" class="nao-imprimir convite" hidden><div><b>Receba os avisos no aparelho</b><br><span class="pequeno"></span></div>
+    <div class="acoes"><button type="button" id="avisos-nao">Agora não</button><button type="button" data-avisos="ligar" class="principal">Ligar</button></div></section>
   <main id="tela"></main>
 </div>
 <dialog id="dlg"></dialog>
 <div id="aviso" role="status"></div>
-<script src="config.js?v=22"></script>
-<script src="app.js?v=22"></script>
-<script src="categorias.js?v=22"></script>
-<script src="detalhes.js?v=22"></script>
-<script src="vitrine.js?v=22"></script>
-<script src="recebimento.js?v=22"></script>
-<script src="envio.js?v=22"></script>
-<script src="calculadora.js?v=22"></script>
-<script src="solicitacoes.js?v=22"></script>
-<script src="instalar.js?v=22"></script>
+<script src="config.js?v=23"></script>
+<script src="app.js?v=23"></script>
+<script src="categorias.js?v=23"></script>
+<script src="detalhes.js?v=23"></script>
+<script src="vitrine.js?v=23"></script>
+<script src="recebimento.js?v=23"></script>
+<script src="envio.js?v=23"></script>
+<script src="calculadora.js?v=23"></script>
+<script src="solicitacoes.js?v=23"></script>
+<script src="instalar.js?v=23"></script>
+<script src="notificacoes.js?v=23"></script>
 <script>iniciar();</script>
 </body>
 </html>

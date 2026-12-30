@@ -98,6 +98,9 @@ const TABELAS = [
   // pedidos feitos pelos clientes na vitrine; só viram venda quando a gestão confirma
   `CREATE TABLE IF NOT EXISTS pedidos_loja (id INTEGER PRIMARY KEY AUTOINCREMENT, chave TEXT NOT NULL UNIQUE, codigo TEXT NOT NULL UNIQUE, nome TEXT NOT NULL, whatsapp TEXT NOT NULL, observacao TEXT NOT NULL DEFAULT '', vendedor TEXT, itens TEXT NOT NULL, total_cent INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'novo', motivo TEXT, venda_id INTEGER, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS envios_loja (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
+  // notificações: a chave do servidor, criada uma vez, e os aparelhos que pediram para ser avisados (quem: 'gestao' ou o vendedor)
+  `CREATE TABLE IF NOT EXISTS push_chave (id INTEGER PRIMARY KEY CHECK (id = 1), publica TEXT NOT NULL, privada TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS push_aparelhos (endpoint TEXT PRIMARY KEY, quem TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS acessos (vendedor TEXT PRIMARY KEY, codigo_hash TEXT NOT NULL UNIQUE, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS erros_senha (ip TEXT NOT NULL, quando INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_vendas_data ON vendas (data)`,
@@ -116,7 +119,7 @@ const COLUNAS_NOVAS = {
   // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
   venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 13; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 14; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
@@ -202,10 +205,12 @@ async function criarAcesso(env, c) { // um link novo cancela o anterior da mesma
   const codigo = hex(crypto.getRandomValues(new Uint8Array(24)));
   await env.DB.prepare('INSERT INTO acessos (vendedor, codigo_hash, criado_em) VALUES (?,?,?) ON CONFLICT (vendedor) DO UPDATE SET codigo_hash = excluded.codigo_hash, criado_em = excluded.criado_em')
     .bind(v, await resumo(codigo), agora()).run();
+  await env.DB.prepare('DELETE FROM push_aparelhos WHERE quem = ?').bind(v).run(); // quem perdeu o link não recebe mais avisos
   return { codigo };
 }
 async function cancelarAcesso(env, c) {
-  await env.DB.prepare('DELETE FROM acessos WHERE vendedor = ?').bind(escolha(c.vendedor, COM_LINK, 'vendedor')).run();
+  const v = escolha(c.vendedor, COM_LINK, 'vendedor');
+  await env.DB.batch(['DELETE FROM acessos WHERE vendedor = ?', 'DELETE FROM push_aparelhos WHERE quem = ?'].map((s) => env.DB.prepare(s).bind(v)));
   return { ok: true };
 }
 async function entrar(req, env, corpo) {
@@ -226,6 +231,80 @@ async function entrar(req, env, corpo) {
   }
   return { token: await criarToken(env) };
 }
+
+// ---------- notificações (Web Push) ----------
+const b64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const deB64u = (s) => Uint8Array.from(atob(String(s).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const juntar = (...l) => { const r = new Uint8Array(l.reduce((a, x) => a + x.length, 0)); let i = 0; for (const x of l) { r.set(x, i); i += x.length; } return r; };
+async function chavePush(env) {
+  const ler = () => env.DB.prepare('SELECT publica, privada FROM push_chave WHERE id = 1').first();
+  const k = await ler(); if (k) return k;
+  const par = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  await env.DB.prepare('INSERT INTO push_chave (id, publica, privada) VALUES (1, ?, ?) ON CONFLICT (id) DO NOTHING')
+    .bind(b64u(await crypto.subtle.exportKey('raw', par.publicKey)), JSON.stringify(await crypto.subtle.exportKey('jwk', par.privateKey))).run();
+  return ler();
+}
+async function hkdf(sal, chave, info, n) {
+  const k = await crypto.subtle.importKey('raw', chave, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: sal, info }, k, n * 8));
+}
+// só o aparelho consegue abrir a mensagem (RFC 8291); o serviço do navegador no meio do caminho não lê nada
+async function cifrarPush(msg, p256dh, auth) {
+  const deles = deB64u(p256dh), par = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const minha = new Uint8Array(await crypto.subtle.exportKey('raw', par.publicKey)), sal = crypto.getRandomValues(new Uint8Array(16));
+  const comum = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: await crypto.subtle.importKey('raw', deles, { name: 'ECDH', namedCurve: 'P-256' }, false, []) }, par.privateKey, 256));
+  const ikm = await hkdf(deB64u(auth), comum, juntar(enc.encode('WebPush: info\0'), deles, minha), 32);
+  const k = await crypto.subtle.importKey('raw', await hkdf(sal, ikm, enc.encode('Content-Encoding: aes128gcm\0'), 16), 'AES-GCM', false, ['encrypt']);
+  const corpo = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: await hkdf(sal, ikm, enc.encode('Content-Encoding: nonce\0'), 12) }, k, juntar(enc.encode(msg), new Uint8Array([2]))));
+  return juntar(sal, new Uint8Array([0, 0, 16, 0, 65]), minha, corpo);
+}
+async function enviarPush(env, aparelhos, msg) { // devolve quantos o serviço do navegador aceitou
+  const { publica, privada } = await chavePush(env);
+  const k = await crypto.subtle.importKey('jwk', JSON.parse(privada), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']), assinadas = new Map();
+  const assinar = async (origem) => {
+    const j = [{ typ: 'JWT', alg: 'ES256' }, { aud: origem, exp: Math.floor(Date.now() / 1000) + 43200, sub: 'https://coisas3d.github.io/c3d-gestao/' }].map((x) => b64u(enc.encode(JSON.stringify(x)))).join('.');
+    return `${j}.${b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, k, enc.encode(j)))}`;
+  };
+  const r = await Promise.all(aparelhos.map(async (a) => {
+    try {
+      const o = new URL(a.endpoint).origin; if (!assinadas.has(o)) assinadas.set(o, assinar(o));
+      const resp = await fetch(a.endpoint, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000), body: await cifrarPush(JSON.stringify(msg), a.p256dh, a.auth),
+        headers: { TTL: '172800', Urgency: 'high', 'Content-Type': 'application/octet-stream', 'Content-Encoding': 'aes128gcm', Authorization: `vapid t=${await assinadas.get(o)}, k=${publica}` } });
+      if (resp.status === 404 || resp.status === 410) await env.DB.prepare('DELETE FROM push_aparelhos WHERE endpoint = ?').bind(a.endpoint).run(); // desligou ou desinstalou
+      else if (!resp.ok) console.error('push', resp.status);
+      return resp.ok;
+    } catch (e) { console.error('push', e); return false; }
+  }));
+  return r.filter(Boolean).length;
+}
+// manda sem segurar a resposta da tela; devolve quantos aparelhos vão ser avisados. Nunca atrapalha o que já foi gravado.
+async function notificar(env, quem, msg) {
+  if (env.corte?.ligado) return 0; // modo de teste não incomoda ninguém
+  try {
+    const { results } = await env.DB.prepare('SELECT * FROM push_aparelhos WHERE quem = ? ORDER BY criado_em DESC LIMIT 15').bind(quem).all();
+    if (!results.length) return 0;
+    const p = enviarPush(env, results, msg).catch((e) => console.error('push', e));
+    if (env.ctx?.waitUntil) env.ctx.waitUntil(p); else await p;
+    return results.length;
+  } catch (e) { console.error('push', e); return 0; }
+}
+const SERVICO_PUSH = /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|([\w-]+\.)*push\.apple\.com|([\w-]+\.)+notify\.windows\.com)$/;
+async function ligarPush(env, quem, c) {
+  let u, p, a; try { u = new URL(c.endpoint); p = deB64u(c.keys.p256dh); a = deB64u(c.keys.auth); } catch { throw new Erro(400, 'Dados inválidos.'); }
+  if (u.protocol !== 'https:' || u.port || !SERVICO_PUSH.test(u.hostname) || c.endpoint.length > 1000 || p.length !== 65 || p[0] !== 4 || a.length !== 16) throw new Erro(400, 'Este navegador não é compatível com as notificações.');
+  await env.DB.prepare('INSERT INTO push_aparelhos (endpoint, quem, p256dh, auth, criado_em) VALUES (?,?,?,?,?) ON CONFLICT (endpoint) DO UPDATE SET quem = excluded.quem, p256dh = excluded.p256dh, auth = excluded.auth, criado_em = excluded.criado_em')
+    .bind(c.endpoint, quem, c.keys.p256dh, c.keys.auth, agora()).run();
+  return { ok: true };
+}
+async function desligarPush(env, quem, c) {
+  await env.DB.prepare('DELETE FROM push_aparelhos WHERE endpoint = ? AND quem = ?').bind(String(c.endpoint ?? ''), quem).run();
+  return { ok: true };
+}
+async function testarPush(env, quem, c) {
+  const { results } = await env.DB.prepare('SELECT * FROM push_aparelhos WHERE endpoint = ? AND quem = ?').bind(String(c.endpoint ?? ''), quem).all();
+  return { enviado: results.length > 0 && await enviarPush(env, results, { titulo: 'Notificações ligadas', texto: 'É assim que o aviso vai chegar neste aparelho.', tela: 'orcar', marca: 'exemplo' }) > 0 };
+}
+const dinheiro = (c) => `R$ ${(c / 100).toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+,)/g, '.')}`;
 
 // ---------- validação ----------
 function inteiro(v, nome, min, max = 1e9) {
@@ -669,7 +748,7 @@ async function mudarProducao(env, id, c) {
 }
 
 // ---------- solicitações de orçamento (peças sob medida) ----------
-async function criarSolicitacao(env, c) {
+async function criarSolicitacao(env, c, deVendedor = false) {
   const chave = texto(c.chave, 'chave', 64);
   const jaFoi = () => env.DB.prepare('SELECT id FROM solicitacoes WHERE chave = ?').bind(chave).first();
   if (await jaFoi()) return { ok: true, ...(await jaFoi()) };
@@ -695,8 +774,10 @@ async function criarSolicitacao(env, c) {
   });
   catalogo.forEach((p, k) => cmds.push(env.DB.prepare(`INSERT INTO solicitacao_itens (solicitacao_id, ordem, produto_id, nome, qtd)
     SELECT s.id, ?, p.id, p.nome, ? FROM solicitacoes s JOIN produtos p ON p.id = ? WHERE s.chave = ?`).bind(100 + k, inteiro(p.qtd, 'Quantidade', 1, 10000), inteiro(p.produto_id, 'Produto', 1), chave)));
-  try { await env.DB.batch(cmds); } catch (e) { if (!falhou(e, 'UNIQUE')) throw e; }
-  return { ok: true, ...(await jaFoi()) };
+  try { await env.DB.batch(cmds); } catch (e) { if (!falhou(e, 'UNIQUE')) throw e; return { ok: true, ...(await jaFoi()) }; }
+  const nova = await jaFoi(), n = pecas.length + catalogo.length;
+  if (deVendedor) await notificar(env, 'gestao', { titulo: 'Nova solicitação de orçamento', texto: `${vendedor}, para ${String(c.cliente).trim()}: ${n} ${n > 1 ? 'itens' : 'item'}.`, tela: 'orcar', marca: `sol-${nova.id}` });
+  return { ok: true, ...nova };
 }
 // id: uma só; sem id: as últimas 200 e todas as que ainda estão em aberto
 async function listarSolicitacoes(env, vendedor = null, id = null) {
@@ -769,7 +850,9 @@ async function responderSolicitacao(env, id, c) {
   }
   cmds.push(env.DB.prepare("UPDATE solicitacoes SET status = ?, validade = ?, entrega_prevista = ?, recado = ? WHERE id = ? AND status IN ('nova', 'respondida')").bind(c.pronto ? 'respondida' : 'nova', validade || null, entrega || null, recado || null, id));
   await env.DB.batch(cmds);
-  return { ok: true };
+  if (!c.pronto) return { ok: true };
+  const total = s.itens.reduce((a, i) => a + (i.fora ? 0 : (i.venda_cent || 0) * i.qtd), 0);
+  return { ok: true, avisados: !COM_LINK.includes(s.vendedor) ? null : await notificar(env, s.vendedor, { titulo: s.status === 'respondida' ? 'Orçamento atualizado' : 'Orçamento pronto!', texto: `${s.cliente}: ${dinheiro(total)}. Toque para ver e enviar ao cliente.`, tela: 'orcar', marca: `sol-${id}` }) };
 }
 // o orçamento guarda as medidas como foram digitadas ("12,5")
 const medidaDigitada = (v) => { const n = Number(String(v ?? '').trim().replace(',', '.')); return n > 0 && n <= 10000 ? n : null; };
@@ -1054,7 +1137,8 @@ async function criarPedidoLoja(req, env, c) {
       env.DB.prepare('INSERT INTO pedidos_loja (chave, codigo, nome, whatsapp, observacao, vendedor, itens, total_cent, criado_em) VALUES (?,?,?,?,?,?,?,?,?)')
         .bind(chave, hex(crypto.getRandomValues(new Uint8Array(12))), nome, zap, texto(c.observacao, 'Observação', 600, false), vendedor, JSON.stringify(itens), total, agora()),
     ]);
-  } catch (e) { if (!falhou(e, 'UNIQUE')) throw e; }
+  } catch (e) { if (!falhou(e, 'UNIQUE')) throw e; return ja(); }
+  await notificar(env, 'gestao', { titulo: 'Pedido novo na vitrine', texto: `${nome}: ${dinheiro(total)}. Toque para confirmar.`, tela: 'vendas', marca: `loja-${chave}` });
   return ja();
 }
 // acompanhamento: quem tem o código vê só este pedido, sem telefone
@@ -1156,8 +1240,8 @@ function conferirModo(req, rota, corte) {
 
 // ---------- rotas ----------
 let tabelasProntas = false;
-async function rotear(req, ambiente) {
-  let env = ambiente;
+async function rotear(req, ambiente, ctx) {
+  let env = { DB: ambiente.DB, APP_SENHA: ambiente.APP_SENHA, ctx };
   const url = new URL(req.url);
   const rota = req.method + ' ' + url.pathname.replace(/\/+$/, '');
   if (rota === 'GET ') return { servico: 'Coisas 3D Gestão', ok: true };
@@ -1174,7 +1258,7 @@ async function rotear(req, ambiente) {
   if (rota === 'POST /entrar') return entrar(req, env, corpo);
   if (/^\w+ \/loja(\/|$)/.test(rota)) return rotaLoja(req, env, rota, corpo);
   const quem = await exigirLogin(req, env);
-  env = { DB: env.DB, APP_SENHA: env.APP_SENHA, corte: await lerCorte(env) };
+  env = { DB: env.DB, APP_SENHA: env.APP_SENHA, ctx, corte: await lerCorte(env) };
   conferirModo(req, rota, env.corte);
   if (req.method !== 'GET') vitrineGuardada = null;
   let m;
@@ -1183,9 +1267,14 @@ async function rotear(req, ambiente) {
   if ((m = /^GET \/produtos\/(\d+)\/midias$/.exec(rota))) return listarMidias(env, +m[1]);
   if ((m = /^GET \/midias\/(\d+)\/partes\/(\d+)$/.exec(rota))) return lerParte(env, +m[1], +m[2]);
   const dono = quem.gestor ? null : quem.vendedor; // o acesso por link só alcança o que é dele
+  const eu = dono || 'gestao';
+  if (rota === 'GET /push') return { chave: (await chavePush(env)).publica };
+  if (rota === 'POST /push') return ligarPush(env, eu, corpo);
+  if (rota === 'POST /push/sair') return desligarPush(env, eu, corpo);
+  if (rota === 'POST /push/teste') return testarPush(env, eu, corpo);
   if (rota === 'GET /avisos') return { avisos: (await contarAvisos(env, dono).first()).n, ...(dono ? {} : { loja: (await contarLoja(env).first()).n }) };
   if (rota === 'GET /solicitacoes') return { solicitacoes: await listarSolicitacoes(env, dono) };
-  if (rota === 'POST /solicitacoes') return criarSolicitacao(env, dono ? { ...corpo, vendedor: dono } : corpo);
+  if (rota === 'POST /solicitacoes') return criarSolicitacao(env, dono ? { ...corpo, vendedor: dono } : corpo, !!dono);
   if ((m = /^GET \/solicitacoes\/(\d+)$/.exec(rota))) return umaSolicitacao(env, +m[1], dono);
   if ((m = /^POST \/solicitacoes\/(\d+)\/converter$/.exec(rota))) return converterSolicitacao(env, +m[1], corpo, quem);
   if ((m = /^POST \/solicitacoes\/(\d+)\/encerrar$/.exec(rota))) return encerrarSolicitacao(env, +m[1], corpo, dono);
@@ -1245,10 +1334,10 @@ async function rotear(req, ambiente) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CABECALHOS });
     try {
-      const d = await rotear(req, env), r = d instanceof Response ? d : json(d);
+      const d = await rotear(req, env, ctx), r = d instanceof Response ? d : json(d);
       // o conteúdo de uma parte nunca muda: o aparelho guarda e não gasta internet de novo
       if (req.method === 'GET' && /\/partes\/\d+$/.test(new URL(req.url).pathname)) r.headers.set('Cache-Control', 'private, max-age=2592000, immutable');
       return r;

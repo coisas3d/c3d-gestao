@@ -25,7 +25,7 @@ function mostrarAvisos(n) {
   $('.bolha', a)?.remove();
   if (n) a.insertAdjacentHTML('beforeend', `<span class="bolha" aria-label="${n} ${E.vendedor ? 'prontos' : 'para analisar'}">${n}</span>`);
 }
-setInterval(async () => {
+async function conferirAvisos() {
   if (!token || document.hidden || $('#app').hidden) return;
   try {
     const av = await api('GET', '/avisos'), n = av.avisos;
@@ -34,7 +34,8 @@ setInterval(async () => {
     if (n > (E.avisos || 0)) avisar(E.vendedor ? 'Um orçamento ficou pronto. Veja em Orçar.' : 'Chegou uma solicitação de orçamento. Veja em Orçar.');
     E.avisos = n; mostrarAvisos(n);
   } catch { /* tenta de novo na próxima */ }
-}, 60000);
+}
+setInterval(conferirAvisos, 60000);
 
 // ---------- tela ----------
 async function telaSolicitacoes() {
@@ -42,7 +43,7 @@ async function telaSolicitacoes() {
   tela.onclick = (ev) => { const b = ev.target.closest('[data-sol]'); if (b) verSolicitacao(+b.dataset.sol); };
   if (!sol.vendedor) sol.vendedor = pedido.vendedor;
   if (E.vendedor) sol.vendedor = E.vendedor;
-  tela.innerHTML = `<div class="topo"><h1>${E.vendedor ? 'Orçar peça sob medida' : 'Orçar'}</h1></div>${abas()}
+  tela.innerHTML = `<div class="topo"><h1>${E.vendedor ? 'Orçar peça sob medida' : 'Orçar'}</h1>${E.vendedor ? botaoAvisos() : ''}</div>${abas()}
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
   ${!E.vendedor || E.avisos ? '<section class="cartao" id="lista-sol"></section>' : ''}
   <details class="cartao" id="nova-sol" ${E.vendedor ? 'open' : ''} style="margin:1rem 0"><summary>Nova solicitação de orçamento</summary>
@@ -186,7 +187,7 @@ async function verSolicitacao(id) {
     ${solVencida(s) && E.vendedor ? '<p class="alerta-prod">A validade passou. Peça ao Jellison para atualizar o orçamento.</p>' : ''}
     <label class="motivo" hidden>Por que encerrar? <input name="motivo" maxlength="200" placeholder="Ex.: cliente desistiu"></label>
     <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${aberta ? '<button type="button" class="perigo" id="encerrar">Encerrar</button>' : s.status === 'encerrada' && !E.vendedor ? '<button type="button" class="perigo" id="apagar">Era teste: apagar</button>' : ''}${analisar ? `<button type="button" id="rascunho">Guardar rascunho</button><button class="${pronta ? '' : 'principal'}">${s.status === 'respondida' ? 'Atualizar orçamento' : 'Enviar ao vendedor'}</button>` : ''}</div>`,
-  async (f) => { await responder(f, s.id, true); avisar(`Orçamento da solicitação nº ${s.id} enviado para ${s.vendedor}.`); navegar(); const total = totalSol(await api('GET', `/solicitacoes/${s.id}`)); setTimeout(() => avisarVendedor(s, total)); });
+  async (f) => { const { avisados } = await responder(f, s.id, true); avisar(`Orçamento da solicitação nº ${s.id} enviado para ${s.vendedor}.`); navegar(); const total = totalSol(await api('GET', `/solicitacoes/${s.id}`)); setTimeout(() => avisarVendedor(s, total, avisados)); });
   if (!analisar) f.onsubmit = (ev) => ev.preventDefault();
   if (pronta) ligarZap(f, msg, paraEnviar);
   const tentar = (id, fn) => { const b = $(id, f); if (b) b.onclick = async () => { b.disabled = true; $('.erro', f).textContent = ''; try { await fn(b); } catch (e) { $('.erro', f).textContent = e.message; } b.disabled = false; }; };
@@ -212,9 +213,9 @@ async function verSolicitacao(id) {
   tentar('#vincular', async () => { await responder(f, s.id, false); const l = (await api('GET', '/orcamentos')).orcamentos; $('#dlg').close(); vincular(s, l); });
 }
 // o WhatsApp não deixa um site escrever em grupo sozinho: a mensagem vai pronta, e a pessoa escolhe o grupo
-function avisarVendedor(s, total) {
+function avisarVendedor(s, total, avisados) {
   const msg = `${s.vendedor}, o orçamento de ${s.cliente} está pronto!\nSolicitação nº ${s.id}\nTotal: ${reais(total)}\n\nAbra o aplicativo C3D Gestão, toque em Orçar e depois em Ver orçamento.`;
-  janela(`<h2>Orçamento enviado</h2><p style="margin:0">${esc(s.vendedor)} já vê o orçamento no aplicativo. Quer avisar também no WhatsApp? A mensagem vai pronta: escolha o grupo e envie.</p>
+  janela(`<h2>Orçamento enviado</h2><p style="margin:0">${avisados ? `${esc(s.vendedor)} recebe agora uma notificação no celular.` : `${esc(s.vendedor)} já vê o orçamento no aplicativo${avisados === 0 ? ', mas ainda não ligou as notificações no celular' : ''}.`} Se quiser, avise também no WhatsApp: a mensagem vai pronta, é só escolher a conversa.</p>
     <a class="botao principal" id="avisar-zap" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Avisar no WhatsApp</a><p class="erro"></p><div class="acoes"><button type="button" data-fechar>Fechar</button></div>`, async () => {});
 }
 async function responder(f, id, pronto) {
@@ -225,7 +226,7 @@ async function responder(f, id, pronto) {
     itens.push({ id: +d.dataset.item, custo_cent: dinheiro('custo', 'Custo'), venda_cent: dinheiro('venda', 'Preço'), altura: lerMedida(v('altura'), 'Altura'), largura: lerMedida(v('largura'), 'Largura'), espessura: lerMedida(v('espessura'), 'Profundidade'), ...(arq ? { imagem: await prepararFoto(arq) } : {}) });
   }
   if (pronto && itens.some((i) => i.venda_cent < i.custo_cent) && !f.dataset.ciente) { f.dataset.ciente = '1'; throw new Error('Atenção: há preço menor que o custo. Se é isso mesmo, clique de novo.'); }
-  await api('PUT', `/solicitacoes/${id}/resposta`, { itens, pronto, entrega_prevista: f.entrega.value || null, validade: f.validade.value || null, recado: f.recado.value }, 90000);
+  return api('PUT', `/solicitacoes/${id}/resposta`, { itens, pronto, entrega_prevista: f.entrega.value || null, validade: f.validade.value || null, recado: f.recado.value }, 90000);
 }
 const detalhesPeca = (i, rotulo) => `${tamanho(i) ? `<dt>${rotulo}</dt><dd>${tamanho(i)}</dd>` : ''}${i.cor ? `<dt>Cor</dt><dd>${CORES[i.cor]}${i.cor_detalhe ? `: ${esc(i.cor_detalhe)}` : ''}</dd>` : ''}${i.necessaria_em ? `<dt>Cliente precisa em</dt><dd>${dataBR(i.necessaria_em)}</dd>` : ''}`;
 

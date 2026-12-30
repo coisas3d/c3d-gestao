@@ -290,3 +290,6 @@ tr[data-sol]{cursor:pointer}
 }
 #nova-versao{position:fixed;z-index:15;left:calc(var(--lado) + .75rem);right:.75rem;bottom:calc(var(--pe) + .75rem);display:flex;gap:1rem;align-items:center;justify-content:space-between;background:var(--tinta);color:#fff;padding:.7rem .9rem;border-radius:9px;box-shadow:0 8px 28px #0005;font-weight:600}
 @media(max-width:700px){.duas th,.duas td{padding:.6rem .3rem}.duas .rolar{font-size:.92rem}.duas th:first-child,.duas td:first-child{padding-left:0}.duas th:last-child,.duas td:last-child{padding-right:0}.duas td:first-child{overflow-wrap:anywhere}}
+.convite{display:grid;grid-template-columns:1fr auto;gap:.6rem 1rem;align-items:center;max-width:1224px;margin:1.25rem 1.75rem 0;padding:1rem 1.15rem;background:var(--laranja-luz);border:1px solid #ffb27d;border-radius:10px}
+@media(max-width:760px){.convite{grid-template-columns:1fr;margin:1rem .9rem 0}.convite .acoes button{flex:1}}
+body.no-pedido .convite{display:none}

@@ -6,7 +6,7 @@ addEventListener('beforeinstallprompt', (ev) => { ev.preventDefault(); convite =
 addEventListener('appinstalled', () => { convite = null; dispensar(); avisar('Aplicativo instalado. Procure o ícone C3D Gestão.'); });
 
 const dispensado = () => { try { return localStorage.getItem('c3d-instalar') === 'nao'; } catch { return false; } };
-function dispensar() { try { localStorage.setItem('c3d-instalar', 'nao'); } catch { /* sem armazenamento */ } $('#convite').hidden = true; }
+function dispensar() { try { localStorage.setItem('c3d-instalar', 'nao'); } catch { /* sem armazenamento */ } $('#convite').hidden = true; mostrarConviteAvisos(); }
 function mostrarConvite() {
   $('#instalar-login').hidden = ehApp;
   $('#convite').hidden = ehApp || !porLink || dispensado() || !token;

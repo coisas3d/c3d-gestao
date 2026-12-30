@@ -84,7 +84,7 @@ let relogio;
 function avisar(t) { $('#aviso').textContent = t; clearTimeout(relogio); relogio = setTimeout(() => { $('#aviso').textContent = ''; }, 5000); }
 async function recarregar() {
   E = await api('GET', '/inicio');
-  mostrarAvisos(E.avisos); mostrarLoja(E.loja); mostrarTeste(); mostrarConvite();
+  mostrarAvisos(E.avisos); mostrarLoja(E.loja); mostrarTeste(); mostrarConvite(); mostrarConviteAvisos(); renovarAvisos();
   // busca as miniaturas só quando alguma foto é nova ou mudou
   if (E.produtos.some((p) => p.imagem_em && minis.get(p.id)?.em !== p.imagem_em)) {
     try { minis = new Map((await api('GET', '/minis')).minis.map((m) => [m.produto_id, { em: m.imagem_em, src: m.mini }])); } catch (e) { if (!token) throw e; }
@@ -121,8 +121,9 @@ $('#conta').onclick = async () => {
     <p class="fraco pequeno" style="margin:0">Quem tem o link entra sem senha. Trocar ou cancelar bloqueia o link anterior.</p>
     <div class="pilha"><div><b>Modo de teste</b><br><span class="fraco pequeno">Para treinar sem deixar registro: ao encerrar, tudo é apagado.</span></div>
     <div class="acoes" style="justify-content:flex-start"><button type="button" id="b-teste">${E.teste ? 'Encerrar teste' : 'Ligar modo de teste'}</button>${ehApp ? '' : '<button type="button" id="b-instalar">Instalar como aplicativo</button>'}</div></div>
+    ${avisosLigados() ? '<div class="pilha"><div><b>Notificações ligadas neste aparelho</b><br><span class="fraco pequeno">Avisa quando chega solicitação de orçamento ou pedido da vitrine.</span></div><div class="acoes" style="justify-content:flex-start"><button type="button" data-avisos="desligar">Desligar notificações</button></div></div>' : podeLigar() ? `<div class="pilha"><div><b>Notificações</b><br><span class="fraco pequeno">${paraQue()}</span></div><div class="acoes" style="justify-content:flex-start">${botaoAvisos()}</div></div>` : ''}
     <p class="erro" role="alert"></p><div class="acoes"><button type="button" id="sair">Sair deste aparelho</button><button type="button" data-fechar>Fechar</button></div>`, async () => {});
-  $('#sair', f).onclick = sair;
+  $('#sair', f).onclick = async () => { try { await desligarAvisos(); } catch { /* sem internet: sai mesmo assim */ } sair(); };
   $('#b-teste', f).onclick = () => { $('#dlg').close(); if (E.teste) encerrarTeste(); else ligarTeste(); };
   if (!ehApp) $('#b-instalar', f).onclick = () => { $('#dlg').close(); instalar(); };
   f.onclick = async (ev) => {
@@ -824,7 +825,7 @@ function mostrarMovs() {
 function iniciar() {
   if (typeof mostrarConvite === 'function') mostrarConvite();
   // página antiga guardada no aparelho, sem os arquivos novos: busca a página atual
-  if (typeof telaOrcamentos === 'undefined' || typeof mostrarTeste === 'undefined' || typeof gerirCategorias === 'undefined' || typeof verDetalhes === 'undefined' || typeof mostrarLoja === 'undefined') { location.replace(`${location.pathname}?v=${Date.now()}${location.hash}`); return; }
+  if (typeof telaOrcamentos === 'undefined' || typeof mostrarTeste === 'undefined' || typeof gerirCategorias === 'undefined' || typeof verDetalhes === 'undefined' || typeof renovarAvisos === 'undefined' || typeof mostrarLoja === 'undefined') { location.replace(`${location.pathname}?v=${Date.now()}${location.hash}`); return; }
   if (!token) { sair(); return; }
   abrir().catch((e) => { if (token) { $('#app').hidden = false; $('#tela').innerHTML = `<p class="erro">${esc(e.message)}</p><button onclick="location.reload()">Tentar de novo</button>`; } });
 }
