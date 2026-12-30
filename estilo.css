@@ -77,6 +77,7 @@ fieldset{border:0;padding:0;margin:0;min-width:0}legend{font-size:.9rem;font-wei
 span.mini{background:#e4e8ed url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239aa4b1' stroke-width='1.400' stroke-linejoin='round'%3E%3Cpath d='M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9'/%3E%3C/svg%3E") center/50% no-repeat}
 .cf{width:72px}button.abre{padding:0;border:0;min-height:0;background:none;display:block;border-radius:7px}button.abre:hover .mini{outline:2px solid var(--laranja)}
 .grande{max-width:100%;max-height:65vh;margin:auto;border-radius:7px}
+.mini.na-lista{width:40px;height:40px;float:left;margin-right:.6rem}a.botao[aria-disabled=true]{opacity:.6;cursor:progress}
 .campo-foto{display:grid;grid-template-columns:auto 1fr;gap:.8rem;align-items:center}.campo-foto .mini{width:84px;height:84px}
 .grade.tres{grid-template-columns:repeat(3,minmax(0,1fr))}
 .lista b,.carrinho b{overflow-wrap:anywhere}
@@ -272,3 +273,4 @@ html.simples{font-size:118%}html.simples body{font-size:1rem}html.simples nav a{
  #app,#tela{padding:0;max-width:none}.kpis{gap:0}.etapa{padding:0;background:none}.so-impressao{display:block}.cartao,.kpis div{break-inside:avoid}td button.abre{display:block!important}.rolar{overflow:visible}
  .barra,.col i,.hb i,.hb b{print-color-adjust:exact;-webkit-print-color-adjust:exact}
 }
+@media(max-width:700px){html.simples dialog .grade:has(#converter){grid-template-columns:1fr}}

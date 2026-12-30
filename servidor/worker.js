@@ -83,6 +83,7 @@ const TABELAS = [
     id INTEGER PRIMARY KEY AUTOINCREMENT, solicitacao_id INTEGER NOT NULL, ordem INTEGER NOT NULL, produto_id INTEGER, nome TEXT NOT NULL, qtd INTEGER NOT NULL,
     altura REAL, largura REAL, espessura REAL, cor TEXT, cor_detalhe TEXT, necessaria_em TEXT, observacao TEXT, custo_cent INTEGER, venda_cent INTEGER)`,
   `CREATE TABLE IF NOT EXISTS solicitacao_fotos (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, tipo TEXT NOT NULL, imagem TEXT NOT NULL, mini TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS orcamento_fotos (orcamento_id INTEGER PRIMARY KEY, imagem TEXT NOT NULL, mini TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS i_sol_itens ON solicitacao_itens (solicitacao_id)`,
   `CREATE INDEX IF NOT EXISTS i_sol_fotos ON solicitacao_fotos (item_id)`,
   // existe uma linha aqui só enquanto o modo de teste está ligado; guarda o último registro de verdade de cada tabela
@@ -115,7 +116,7 @@ const COLUNAS_NOVAS = {
   // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
   venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 12; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 13; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
@@ -782,18 +783,25 @@ async function mudarPecas(env, id, c) {
     if (pecas.length + novas.length > MAX_PECAS) throw new Erro(400, `Cada solicitação aceita até ${MAX_PECAS} peças.`);
     if (mudou.length) cmds.push(gravarPecas(env, mudou));
     if (novas.length) cmds.push(novasPecas(env, id, novas));
+    if (cmds.length) cmds.push(...levarFotos(env, id, [...mudou, ...novas].map((i) => i.orcamento_id)));
   } else {
     const i = pecas.find((p) => p.id === c.item);
     if (!i) throw new Erro(404, 'Peça não encontrada nesta solicitação.');
     if (c.acao === 'retirar') { // só o que a gestão acrescentou; o orçamento continua na lista
       if (!i.acrescentada) throw new Erro(409, 'Esta peça foi pedida pelo vendedor. Use "Deixar fora".');
       cmds.push(env.DB.prepare('DELETE FROM solicitacao_fotos WHERE item_id = ?').bind(i.id), env.DB.prepare('DELETE FROM solicitacao_itens WHERE id = ?').bind(i.id));
-    } else if (c.acao === 'desvincular') cmds.push(gravarPecas(env, [Object.assign(i, { orcamento_id: null, custo_cent: null, venda_cent: null, nome: i.nome_pedido || i.nome, qtd: i.qtd_pedida || i.qtd })]));
+    } else if (c.acao === 'desvincular') cmds.push(env.DB.prepare("DELETE FROM solicitacao_fotos WHERE tipo = 'estimada' AND item_id = ? AND EXISTS (SELECT 1 FROM orcamento_fotos WHERE orcamento_id = ?)").bind(i.id, i.orcamento_id), gravarPecas(env, [Object.assign(i, { orcamento_id: null, custo_cent: null, venda_cent: null, nome: i.nome_pedido || i.nome, qtd: i.qtd_pedida || i.qtd })]));
     else cmds.push(gravarPecas(env, [Object.assign(i, { fora: escolha(c.acao, ['fora', 'incluir'], 'o que fazer com a peça') === 'fora' ? 1 : 0 })]));
   }
   // o vendedor só vê a mudança quando a gestão enviar de novo
   if (cmds.length) await env.DB.batch([...cmds, voltarAnalise(env, id)]);
   return umaSolicitacao(env, id, null);
+}
+// a foto do orçamento passa a ser a foto da peça na solicitação, que o vendedor vê e envia
+function levarFotos(env, id, orcs) {
+  const quais = 'FROM solicitacao_itens i JOIN orcamento_fotos o ON o.orcamento_id = i.orcamento_id WHERE i.solicitacao_id = ? AND i.orcamento_id IN (SELECT value FROM json_each(?))', b = [id, JSON.stringify(orcs)];
+  return [env.DB.prepare(`DELETE FROM solicitacao_fotos WHERE tipo = 'estimada' AND item_id IN (SELECT i.id ${quais})`).bind(...b),
+    env.DB.prepare(`INSERT INTO solicitacao_fotos (item_id, tipo, imagem, mini) SELECT i.id, 'estimada', o.imagem, o.mini ${quais}`).bind(...b)];
 }
 const novasPecas = (env, id, l) => env.DB.prepare(`INSERT INTO solicitacao_itens (solicitacao_id, ordem, nome, qtd, custo_cent, venda_cent, altura, largura, espessura, orcamento_id, acrescentada)
   SELECT ?, (SELECT COALESCE(MAX(ordem), -1) + 1 FROM solicitacao_itens WHERE solicitacao_id = ? AND produto_id IS NULL) + j.key, ${['nome', 'qtd', 'custo_cent', 'venda_cent', 'altura', 'largura', 'espessura', 'orcamento_id'].map((k) => `json_extract(j.value, '$.${k}')`).join(', ')}, 1 FROM json_each(?) j`)
@@ -860,17 +868,39 @@ async function criarOrcamento(env, c) {
     if (alvo.item && !i.some((p) => p.id === alvo.item)) throw new Erro(404, 'Esta peça não está mais na solicitação.');
     if (!alvo.item && i.length >= MAX_PECAS) throw new Erro(400, `Cada solicitação aceita até ${MAX_PECAS} peças.`);
   }
-  await env.DB.prepare(`INSERT INTO orcamentos (chave, data, ${Object.keys(o).join(', ')}, criado_em) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (chave) DO NOTHING`)
-    .bind(chave, dataValida(c.data), ...Object.values(o), agora()).run();
+  const im = c.foto ? [foto(c.foto.imagem, 900000), foto(c.foto.mini, 60000)] : null;
+  const cmds = [env.DB.prepare(`INSERT INTO orcamentos (chave, data, ${Object.keys(o).join(', ')}, criado_em) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (chave) DO NOTHING`)
+    .bind(chave, dataValida(c.data), ...Object.values(o), agora())];
+  if (im) cmds.push(env.DB.prepare('INSERT INTO orcamento_fotos (orcamento_id, imagem, mini) SELECT id, ?, ? FROM orcamentos WHERE chave = ? ON CONFLICT (orcamento_id) DO NOTHING').bind(...im, chave));
+  await env.DB.batch(cmds);
   const { id } = await env.DB.prepare('SELECT id FROM orcamentos WHERE chave = ?').bind(chave).first();
   if (alvo) await mudarPecas(env, alvo.id, { acao: 'vincular', orcamentos: [{ id, item: alvo.item || null }] });
   return { ok: true, id };
 }
 async function listarOrcamentos(env) {
-  const r = await env.DB.prepare(`SELECT o.*, v.sid AS solicitacao_id, v.aberta AS solicitacao_aberta FROM orcamentos o
+  const r = await env.DB.prepare(`SELECT o.*, v.sid AS solicitacao_id, v.aberta AS solicitacao_aberta, f.mini AS foto_mini FROM orcamentos o LEFT JOIN orcamento_fotos f ON f.orcamento_id = o.id
     LEFT JOIN (SELECT i.orcamento_id, MAX(s.id) AS sid, MAX(s.status IN ('nova', 'respondida')) AS aberta FROM solicitacao_itens i JOIN solicitacoes s ON s.id = i.solicitacao_id
       WHERE i.orcamento_id IS NOT NULL AND s.status <> 'encerrada' GROUP BY i.orcamento_id) v ON v.orcamento_id = o.id WHERE o.id > ? ORDER BY o.id DESC LIMIT 500`).bind(env.corte.orc).all();
   return { orcamentos: r.results.map(({ chave, dados, ...o }) => ({ ...o, dados: JSON.parse(dados) })) };
+}
+// v: { imagem, mini } troca; null tira. A solicitação em aberto acompanha.
+function comandosFoto(env, id, v) {
+  const abertas = "FROM solicitacao_itens i JOIN solicitacoes s ON s.id = i.solicitacao_id WHERE i.orcamento_id = ? AND s.status IN ('nova', 'respondida')";
+  const cmds = [env.DB.prepare(`DELETE FROM solicitacao_fotos WHERE tipo = 'estimada' AND item_id IN (SELECT i.id ${abertas})`).bind(id)];
+  if (!v) return [...cmds, env.DB.prepare('DELETE FROM orcamento_fotos WHERE orcamento_id = ?').bind(id)];
+  const im = [foto(v.imagem, 900000), foto(v.mini, 60000)];
+  return [...cmds, env.DB.prepare('INSERT INTO orcamento_fotos (orcamento_id, imagem, mini) VALUES (?,?,?) ON CONFLICT (orcamento_id) DO UPDATE SET imagem = excluded.imagem, mini = excluded.mini').bind(id, ...im),
+    env.DB.prepare(`INSERT INTO solicitacao_fotos (item_id, tipo, imagem, mini) SELECT i.id, 'estimada', ?, ? ${abertas}`).bind(...im, id)];
+}
+async function trocarFotoOrcamento(env, id, c) {
+  if (!await env.DB.prepare('SELECT 1 AS n FROM orcamentos WHERE id = ?').bind(id).first()) throw new Erro(404, 'Este orçamento foi excluído.');
+  await env.DB.batch(comandosFoto(env, id, c.foto));
+  return { ok: true };
+}
+async function verFotoOrcamento(env, id) {
+  const r = await env.DB.prepare('SELECT imagem FROM orcamento_fotos WHERE orcamento_id = ?').bind(id).first();
+  if (!r) throw new Erro(404, 'Este orçamento não tem foto.');
+  return r;
 }
 async function mudarOrcamento(env, id, c) {
   if (c.descricao !== undefined) return editarOrcamento(env, id, c);
@@ -885,6 +915,7 @@ async function editarOrcamento(env, id, c) {
   const { results } = await env.DB.prepare("SELECT i.* FROM solicitacao_itens i JOIN solicitacoes s ON s.id = i.solicitacao_id WHERE i.orcamento_id = ? AND s.status IN ('nova', 'respondida')").bind(id).all();
   const cmds = [env.DB.prepare(`UPDATE orcamentos SET ${Object.keys(o).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).bind(...Object.values(o), id)];
   if (results.length) cmds.push(gravarPecas(env, results.map((i) => { const { fora } = i; return Object.assign(levarOrcamento(i, { ...o, id }), { fora }); })));
+  if (c.foto !== undefined) cmds.push(...comandosFoto(env, id, c.foto));
   await env.DB.batch(cmds);
   return { ok: true, id };
 }
@@ -892,6 +923,7 @@ async function excluirOrcamento(env, id) { // na solicitação, a peça fica com
   const [, r] = await env.DB.batch([
     env.DB.prepare('UPDATE solicitacao_itens SET orcamento_id = NULL WHERE orcamento_id = ?').bind(id),
     env.DB.prepare('DELETE FROM orcamentos WHERE id = ?').bind(id),
+    env.DB.prepare('DELETE FROM orcamento_fotos WHERE orcamento_id = ?').bind(id),
   ]);
   if (!r.meta.changes) throw new Erro(404, 'Este orçamento já foi excluído.');
   return { ok: true };
@@ -1083,6 +1115,7 @@ async function encerrarTeste(env) {
     `DELETE FROM solicitacao_itens WHERE solicitacao_id > ${c('sol')}`,
     `DELETE FROM solicitacoes WHERE id > ${c('sol')}`,
     `DELETE FROM orcamentos WHERE id > ${c('orc')}`,
+    `DELETE FROM orcamento_fotos WHERE orcamento_id > ${c('orc')}`,
     'DELETE FROM modo_teste',
   ].map((s) => env.DB.prepare(s)));
   return { ok: true };
@@ -1180,6 +1213,8 @@ async function rotear(req, ambiente) {
   if ((m = /^PUT \/solicitacoes\/(\d+)\/pecas$/.exec(rota))) return mudarPecas(env, +m[1], corpo);
   if (rota === 'PUT /config') return salvarConfig(env, corpo);
   if (rota === 'GET /orcamentos') return listarOrcamentos(env);
+  if ((m = /^GET \/orcamentos\/(\d+)\/foto$/.exec(rota))) return verFotoOrcamento(env, +m[1]);
+  if ((m = /^PUT \/orcamentos\/(\d+)\/foto$/.exec(rota))) return trocarFotoOrcamento(env, +m[1], corpo);
   if (rota === 'POST /orcamentos') return criarOrcamento(env, corpo);
   if ((m = /^PUT \/orcamentos\/(\d+)$/.exec(rota))) return mudarOrcamento(env, +m[1], corpo);
   if ((m = /^POST \/orcamentos\/(\d+)\/excluir$/.exec(rota))) return excluirOrcamento(env, +m[1]);

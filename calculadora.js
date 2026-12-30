@@ -55,6 +55,7 @@ async function telaOrcar() {
     <label>Nome do cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(orc.cliente)}"></label>
     <label>Nome da peça <input name="descricao" maxlength="120" placeholder="Ex.: Vaso geométrico" value="${esc(orc.descricao)}"></label>
     <label>Código do produto no Maker World (opcional) <input name="makerworld" maxlength="200" placeholder="Ex.: 3056321, ou cole o link" value="${esc(orc.makerworld)}"></label>
+    <div id="foto-orc"></div>
     <fieldset><legend>Tamanho em milímetros (opcional)</legend><div class="grade tres"><label>Altura <input name="altura" inputmode="decimal" value="${esc(orc.altura)}"></label><label>Largura <input name="largura" inputmode="decimal" value="${esc(orc.largura)}"></label><label>Profundidade <input name="espessura" inputmode="decimal" value="${esc(orc.espessura)}"></label></div></fieldset>
     <div>${cfg.filamentos.length > 1 ? '<h2>Peso total da peça, por filamento (gramas)</h2>' : ''}<div id="materiais"></div><button type="button" id="mais-mat" class="texto" ${cfg.filamentos.length > 1 ? '' : 'hidden'}>+ Outra cor ou filamento</button></div>
     <fieldset><legend>Tempo total de impressão</legend><div class="grade"><label>Horas <input name="horas" inputmode="decimal" placeholder="Ex.: 10 ou 10,2" value="${esc(orc.horas)}"></label><label>Minutos <input name="minutos" inputmode="decimal" value="${esc(orc.minutos)}"></label></div><p class="fraco pequeno" id="tempo" style="margin:.35rem 0 0"></p></fieldset>
@@ -90,6 +91,12 @@ async function telaOrcar() {
     const b = ev.target.closest('.linha button'); if (!b) return;
     const l = b.closest('.linha'); orc[l.dataset.lista].splice(+l.dataset.i, 1); linhasOrc(); mostrarPreco();
   };
+  desenharFotoOrc();
+  f.onchange = async (ev) => {
+    const t = ev.target; if (t.type !== 'file' || !t.files[0]) return;
+    const dono = orc; // se a pessoa trocar de peça enquanto a foto carrega, ela fica na peça certa
+    try { dono.foto = await prepararFoto(t.files[0]); if (dono === orc) desenharFotoOrc(); } catch (e) { const p = $('#painel .erro'); if (p) p.textContent = e.message; }
+  };
   $('#mais-mat').onclick = () => { orc.materiais.push({ nome: cfg.filamentos[0].nome, g: '' }); linhasOrc(); };
   $('#mais-ins').onclick = () => {
     if (!cfg.insumos.length) { avisar('Cadastre os insumos em Parâmetros.'); return; }
@@ -105,6 +112,12 @@ async function telaOrcar() {
   linhasOrc(); mostrarPreco();
   const alvo = $('#res');
   try { orcamentos = (await api('GET', '/orcamentos')).orcamentos; if (alvo.isConnected) mostrarOrcamentos(); } catch (e) { if (alvo.isConnected) alvo.innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
+}
+// foto que o cliente vai receber: orc.foto vazio = não mexeu; null = tirou; objeto = foto nova
+function desenharFotoOrc() {
+  const pedida = orc.sol?.s.itens.find((i) => i.id === orc.sol.item)?.fotos.find((x) => x.tipo === 'estimada')?.mini, atual = orc.foto === null ? null : orc.foto?.mini || orc.ed?.mini || pedida;
+  $('#foto-orc').innerHTML = `<b class="pequeno">Foto da peça para o cliente (opcional)</b><div class="campo-foto" style="margin-top:.35rem">${atual ? `<img class="mini" src="${esc(atual)}" alt="Foto da peça">` : '<span class="mini"></span>'}<div class="pilha" style="gap:.4rem"><input type="file" accept="image/*" aria-label="Escolher a foto da peça">${orc.foto || (orc.ed?.mini && orc.foto !== null) ? '<button type="button" class="texto" id="tirar-foto">Tirar a foto</button>' : ''}</div></div>`;
+  const b = $('#tirar-foto'); if (b) b.onclick = () => { orc.foto = orc.ed?.mini ? null : undefined; desenharFotoOrc(); };
 }
 function linhasOrc() {
   const cfg = configAtual();
@@ -144,8 +157,8 @@ function conferirOrc() {
 }
 // o que vai para o servidor, sem o que só interessa à tela
 function corpoOrc(r, validade) {
-  const { sol, ed, ...dados } = orc;
-  return { validade, vendedor: orc.vendedor, cliente: orc.cliente, descricao: orc.descricao, qtd: r.qtd, unit_cent: r.preco, custo_cent: Math.round(r.custo * 100), dados };
+  const { sol, ed, foto, ...dados } = orc;
+  return { validade, vendedor: orc.vendedor, cliente: orc.cliente, descricao: orc.descricao, qtd: r.qtd, unit_cent: r.preco, custo_cent: Math.round(r.custo * 100), dados, foto };
 }
 function salvarOrcamento() {
   const r = conferirOrc(), ed = orc.ed; if (!r) return;
@@ -160,7 +173,7 @@ function salvarOrcamento() {
     if (!vendedor) throw new Error('Escolha o vendedor.');
     Object.assign(orc, { descricao: f.descricao.value.trim(), cliente: f.cliente.value.trim(), vendedor });
     const corpo = corpoOrc(r, f.validade.value);
-    const s = ed ? await api('PUT', `/orcamentos/${ed.id}`, corpo) : await api('POST', '/orcamentos', { chave, data: hoje(), ...corpo });
+    const s = ed ? await api('PUT', `/orcamentos/${ed.id}`, corpo, 90000) : await api('POST', '/orcamentos', { chave, data: hoje(), ...corpo }, 90000);
     orc = orcNovo(); orc.vendedor = vendedor;
     avisar(`Orçamento nº ${s.id} ${ed ? 'atualizado' : 'salvo'}.`);
     await telaOrcar();
@@ -173,7 +186,7 @@ const situacao = (o) => (venceu(o) ? 'Vencido' : { aberto: 'Aberto', aprovado: '
 function mostrarOrcamentos() {
   const f = $('#filtros'), t = semAcento(f.busca.value.trim());
   const l = orcamentos.filter((o) => (!f.status.value || o.status === f.status.value) && (!t || semAcento(`${o.id} ${o.cliente} ${o.descricao} ${o.dados.makerworld || ''}`).includes(t)));
-  $('#res').innerHTML = tabela(['Nº', 'Data', 'Cliente', 'Peça', 'Vendedor', 'Entrega', 'Situação', '#Total', ''], l.map((o) => `<tr><td>${o.id}</td><td>${dataBR(o.data)}</td><td>${esc(o.cliente)}</td><td>${o.qtd} × ${esc(o.descricao)}${o.solicitacao_id ? `<br><span class="etiqueta">Solicitação nº ${o.solicitacao_id}</span>` : ''}</td><td>${esc(o.vendedor)}</td><td>${o.dados.entrega ? dataBR(o.dados.entrega) : '--'}</td><td class="${venceu(o) ? 'zero' : ''}">${situacao(o)}</td><td class="n">${reais(o.unit_cent * o.qtd)}</td><td class="n"><button data-edorc="${o.id}">Editar</button> <button data-orc="${o.id}">Abrir</button></td></tr>`), 'Nenhum orçamento aqui.');
+  $('#res').innerHTML = tabela(['Nº', 'Data', 'Cliente', 'Peça', 'Vendedor', 'Entrega', 'Situação', '#Total', ''], l.map((o) => `<tr><td>${o.id}</td><td>${dataBR(o.data)}</td><td>${esc(o.cliente)}</td><td>${o.foto_mini ? `<img class="mini na-lista" src="${esc(o.foto_mini)}" alt="">` : ''}${o.qtd} × ${esc(o.descricao)}${o.solicitacao_id ? `<br><span class="etiqueta">Solicitação nº ${o.solicitacao_id}</span>` : ''}</td><td>${esc(o.vendedor)}</td><td>${o.dados.entrega ? dataBR(o.dados.entrega) : '--'}</td><td class="${venceu(o) ? 'zero' : ''}">${situacao(o)}</td><td class="n">${reais(o.unit_cent * o.qtd)}</td><td class="n"><button data-edorc="${o.id}">Editar</button> <button data-orc="${o.id}">Abrir</button></td></tr>`), 'Nenhum orçamento aqui.');
 }
 // medidas do orçamento, que ficam guardadas como foram digitadas
 const medidas = (o) => ({ altura: num(o.dados.altura) || null, largura: num(o.dados.largura) || null, espessura: num(o.dados.espessura) || null });
@@ -186,7 +199,7 @@ function mensagem(o) {
   return `Olá, ${o.cliente}! Aqui é ${o.vendedor}, da Coisas 3D.\n\nSeu orçamento nº ${o.id}:\n${o.qtd} × ${o.descricao}\n${tamanho(medidas(o)) ? `Tamanho: ${tamanhoExtenso(medidas(o))}\n` : ''}${o.qtd > 1 ? `Valor por peça: ${reais(o.unit_cent)}\n` : ''}Total: ${reais(o.unit_cent * o.qtd)}\n${o.dados.entrega ? `Entrega prevista: ${dataBR(o.dados.entrega)}\n` : ''}\nVálido até ${dataBR(o.validade)}. Posso confirmar?`;
 }
 function abrirEdicao(o) {
-  orc = { ...orcNovo(), ...structuredClone(o.dados), cliente: o.cliente, descricao: o.descricao, vendedor: o.vendedor, qtd: String(o.qtd), sol: undefined, ed: { id: o.id, unit_cent: o.unit_cent, validade: o.validade, entrega: o.dados.entrega, sol: o.solicitacao_aberta ? o.solicitacao_id : null } };
+  orc = { ...orcNovo(), ...structuredClone(o.dados), cliente: o.cliente, descricao: o.descricao, vendedor: o.vendedor, qtd: String(o.qtd), sol: undefined, ed: { id: o.id, unit_cent: o.unit_cent, validade: o.validade, entrega: o.dados.entrega, mini: o.foto_mini, sol: o.solicitacao_aberta ? o.solicitacao_id : null } };
   telaOrcar(); scrollTo(0, 0);
 }
 const faixaEdicao = () => `<p class="alerta-calc">Editando o orçamento <b>nº ${orc.ed.id}</b>. Mude o que precisar e toque em <b>Salvar alterações</b>.</p>`;
@@ -205,16 +218,28 @@ function verOrcamento(o) {
     ${tamanho(medidas(o)) ? `<dt>Tamanho</dt><dd>${tamanho(medidas(o))}</dd>` : ''}<dt>Peso total da peça</dt><dd>${peso}</dd><dt>Tempo total de impressão</dt><dd>${tempo}</dd>
     ${d.entrega ? `<dt>Entrega prevista</dt><dd>${dataBR(d.entrega)}</dd>` : ''}<dt>Válido até</dt><dd>${dataBR(o.validade)}</dd></dl>
     <div class="total"><span>Total</span><strong class="num">${reais(o.unit_cent * o.qtd)}</strong></div>
-    <div class="grade"><a class="botao principal" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar no WhatsApp</a><button type="button" id="copiar">Copiar mensagem</button></div>
+    <div class="campo-foto">${o.foto_mini ? `<button type="button" class="abre" id="ver-foto" aria-label="Ampliar a foto"><img class="mini" src="${esc(o.foto_mini)}" alt="Foto da peça"></button>` : '<span class="mini"></span>'}<label>${o.foto_mini ? 'Trocar a foto' : 'Adicionar a foto da peça'} <input type="file" accept="image/*" id="foto-rapida"></label></div>
+    <div class="grade">${botaoZap(msg, 'principal')}<button type="button" id="copiar">Copiar mensagem</button></div>${dicaZap(o.foto_mini ? 1 : 0)}
     <label>Situação <select name="status">${[['aberto', 'Aberto'], ['aprovado', 'Aprovado'], ['recusado', 'Recusado']].map(([v, n]) => `<option value="${v}" ${v === o.status ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <div class="grade"><button type="button" id="editar">Editar</button><button type="button" id="refazer">Usar como base</button><button type="button" id="produto">Cadastrar no estoque</button><button type="button" class="perigo" id="excluir">Excluir</button></div>${acoes('Salvar situação', 'Fechar')}`, async (f) => {
     await api('PUT', `/orcamentos/${o.id}`, { status: f.status.value });
     o.status = f.status.value; mostrarOrcamentos(); avisar('Situação atualizada.');
   });
   $('#copiar', f).onclick = async () => { try { await navigator.clipboard.writeText(msg); avisar('Mensagem copiada.'); $('#copiar', f).textContent = 'Copiada'; } catch { $('.erro', f).textContent = 'O navegador não deixou copiar. Use o botão do WhatsApp.'; } };
+  ligarZap(f, msg, o.foto_mini ? [{ nome: o.descricao, preco: reais(o.unit_cent * o.qtd), carregar: async () => (await api('GET', `/orcamentos/${o.id}/foto`)).imagem }] : []);
+  if (o.foto_mini) $('#ver-foto', f).onclick = () => verFotoSol(`/orcamentos/${o.id}/foto`, o.descricao);
+  $('#foto-rapida', f).onchange = async (ev) => {
+    const t = ev.target; if (!t.files[0]) return;
+    t.disabled = true; $('.erro', f).textContent = '';
+    try {
+      const nova = await prepararFoto(t.files[0]); await api('PUT', `/orcamentos/${o.id}/foto`, { foto: nova }, 90000);
+      o.foto_mini = nova.mini; avisar(`Foto do orçamento nº ${o.id} salva.`); mostrarOrcamentos();
+      if (f.isConnected && $('#dlg').open) { $('#dlg').close(); verOrcamento(o); }
+    } catch (e) { $('.erro', f).textContent = e.message; t.disabled = false; t.value = ''; }
+  };
   $('#editar', f).onclick = () => { $('#dlg').close(); abrirEdicao(o); };
   $('#excluir', f).onclick = () => { $('#dlg').close(); excluirOrcamento(o); };
-  $('#refazer', f).onclick = () => { orc = { ...orcNovo(), ...structuredClone(o.dados), entrega: '', sol: undefined, ed: undefined }; $('#dlg').close(); telaOrcar(); scrollTo(0, 0); };
+  $('#refazer', f).onclick = () => { orc = { ...orcNovo(), ...structuredClone(o.dados), entrega: '', sol: undefined, ed: undefined, foto: undefined }; $('#dlg').close(); telaOrcar(); scrollTo(0, 0); };
   $('#produto', f).onclick = () => { $('#dlg').close(); editarProduto(null, { ...medidas(o), codigo: /^\d+$/.test(d.makerworld || '') ? d.makerworld : '', nome: o.descricao, custo_cent: o.custo_cent, venda_cent: o.unit_cent }); };
 }
 
