@@ -151,6 +151,7 @@ ul.vincular li{display:grid;grid-template-columns:minmax(0,1fr);gap:.5rem}#faixa
 .fotos span button{position:absolute;top:-8px;right:-8px;min-height:32px;width:32px;padding:0;border-radius:50%}
 .alerta-calc{margin:0 0 1rem;padding:.7rem .9rem;border-left:4px solid var(--laranja);background:#fff3ea}
 .visor{width:min(720px,calc(100vw - 1rem))}
+.acoes-orc{white-space:nowrap}.acoes-orc .principal{display:block;width:100%;margin-bottom:.4rem}@media(max-width:899px){.acoes-orc{flex-wrap:wrap}.acoes-orc .principal{flex:1 1 100%!important;margin:0}}
 /* categorias */
 .etiqueta{display:inline-block;margin:.2rem 0;padding:.05rem .5rem;border-radius:4px;background:#e6eaef;font-size:.8rem;font-weight:600}
 .cats{list-style:none;margin:0;padding:0}.cats li{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.6rem 0;border-top:1px solid var(--linha)}.cats li:first-child{border:0}

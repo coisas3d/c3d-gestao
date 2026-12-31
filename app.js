@@ -580,7 +580,7 @@ function ligarProducao(f, v) {
 function verVenda(v) {
   const ok = v.status === 'ok', podeCancelar = ok && !E.vendedor; // cancelar é só da gestão
   const f = janela(`<h2>Pedido nº ${v.id}${ok ? '' : ' (cancelado)'}</h2>
-    <dl><dt>Data</dt><dd>${dataBR(v.data)}</dd><dt>Cliente</dt><dd>${esc(v.cliente)}</dd><dt>Vendedor</dt><dd>${esc(v.vendedor)}</dd><dt>Pagamento</dt><dd>${esc(v.pagamento)}</dd>
+    <dl><dt>Data</dt><dd>${dataBR(v.data)}</dd><dt>Cliente</dt><dd>${esc(v.cliente)}</dd><dt>Vendedor</dt><dd>${esc(v.vendedor)}</dd><dt>Pagamento</dt><dd>${esc(v.pagamento)}</dd>${v.orcamento_id && !E.vendedor ? `<dt>Orçamento</dt><dd>Nº ${v.orcamento_id}</dd>` : ''}
     ${v.motivo_bonificacao ? `<dt>Motivo da bonificação</dt><dd>${esc(v.motivo_bonificacao)}</dd>` : ''}${ok ? '' : `<dt>Cancelado porque</dt><dd>${esc(v.motivo_cancelamento)}</dd>`}</dl>
     <table><tbody>${v.itens.map((i) => `<tr><td>${i.qtd} × ${esc(i.nome)}${i.a_produzir && ok ? `<br><span class="zero pequeno">${i.a_produzir} para produzir</span>` : ''}</td>${i.bonificado ? '<td class="n baixo">Bonificação</td>' : `<td class="n">${reais(i.venda_cent * i.qtd)}</td>`}</tr>`).join('')}${v.desconto_cent ? `<tr><td>Desconto</td><td class="n">− ${reais(v.desconto_cent)}</td></tr>` : ''}</tbody></table>
     <div class="total"><span>Total</span><strong class="num">${reais(v.total_cent)}</strong></div>

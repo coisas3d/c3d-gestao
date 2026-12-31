@@ -108,7 +108,7 @@ async function telaOrcar() {
   if (orc.sol) ligarSol(); else $('#salvar').onclick = salvarOrcamento;
   if (!orc.sol && orc.ed) $('#largar').onclick = () => { const v = orc.vendedor; orc = orcNovo(); orc.vendedor = v; telaOrcar(); };
   $('#filtros').onsubmit = (ev) => ev.preventDefault(); $('#filtros').oninput = mostrarOrcamentos;
-  $('#res').onclick = (ev) => { const b = ev.target.closest('[data-orc],[data-edorc]'); if (!b) return; const o = orcamentos.find((x) => x.id === +(b.dataset.orc || b.dataset.edorc)); if (b.dataset.orc) verOrcamento(o); else abrirEdicao(o); };
+  $('#res').onclick = (ev) => { const b = ev.target.closest('[data-orc],[data-edorc],[data-pedorc]'); if (!b) return; const o = orcamentos.find((x) => x.id === +(b.dataset.orc || b.dataset.edorc || b.dataset.pedorc)); if (b.dataset.pedorc) converterOrc(o); else if (b.dataset.orc) verOrcamento(o); else abrirEdicao(o); };
   linhasOrc(); mostrarPreco();
   const alvo = $('#res');
   try { orcamentos = (await api('GET', '/orcamentos')).orcamentos; if (alvo.isConnected) mostrarOrcamentos(); } catch (e) { if (alvo.isConnected) alvo.innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
@@ -181,12 +181,14 @@ function salvarOrcamento() {
     if (o) setTimeout(() => verOrcamento(o)); // abre depois que esta janela fechar
   });
 }
+// aprovado e ainda sem pedido. Dentro de uma solicitação em aberto, quem vira pedido é ela
+const podeVirarPedido = (o) => o.status === 'aprovado' && !o.pedido_id && !o.solicitacao_aberta;
 const venceu = (o) => o.status === 'aberto' && o.validade < hoje();
 const situacao = (o) => (venceu(o) ? 'Vencido' : { aberto: 'Aberto', aprovado: 'Aprovado', recusado: 'Recusado' }[o.status]);
 function mostrarOrcamentos() {
   const f = $('#filtros'), t = semAcento(f.busca.value.trim());
   const l = orcamentos.filter((o) => (!f.status.value || o.status === f.status.value) && (!t || semAcento(`${o.id} ${o.cliente} ${o.descricao} ${o.dados.makerworld || ''}`).includes(t)));
-  $('#res').innerHTML = tabela(['Nº', 'Data', 'Cliente', 'Peça', 'Vendedor', 'Entrega', 'Situação', '#Total', ''], l.map((o) => `<tr><td>${o.id}</td><td>${dataBR(o.data)}</td><td>${esc(o.cliente)}</td><td>${o.foto_mini ? `<img class="mini na-lista" src="${esc(o.foto_mini)}" alt="">` : ''}${o.qtd} × ${esc(o.descricao)}${o.solicitacao_id ? `<br><span class="etiqueta">Solicitação nº ${o.solicitacao_id}</span>` : ''}</td><td>${esc(o.vendedor)}</td><td>${o.dados.entrega ? dataBR(o.dados.entrega) : '--'}</td><td class="${venceu(o) ? 'zero' : ''}">${situacao(o)}</td><td class="n">${reais(o.unit_cent * o.qtd)}</td><td class="n"><button data-edorc="${o.id}">Editar</button> <button data-orc="${o.id}">Abrir</button></td></tr>`), 'Nenhum orçamento aqui.', 'cartoes');
+  $('#res').innerHTML = tabela(['Nº', 'Data', 'Cliente', 'Peça', 'Vendedor', 'Entrega', 'Situação', '#Total', ''], l.map((o) => `<tr><td>${o.id}</td><td>${dataBR(o.data)}</td><td>${esc(o.cliente)}</td><td>${o.foto_mini ? `<img class="mini na-lista" src="${esc(o.foto_mini)}" alt="">` : ''}${o.qtd} × ${esc(o.descricao)}${o.solicitacao_id ? `<br><span class="etiqueta">Solicitação nº ${o.solicitacao_id}</span>` : ''}${o.pedido_id ? `<br><span class="etapa pronto">Pedido nº ${o.pedido_id}</span>` : ''}</td><td>${esc(o.vendedor)}</td><td>${o.dados.entrega ? dataBR(o.dados.entrega) : '--'}</td><td class="${venceu(o) ? 'zero' : ''}">${situacao(o)}</td><td class="n">${reais(o.unit_cent * o.qtd)}</td><td class="n acoes-orc">${podeVirarPedido(o) ? `<button class="principal" data-pedorc="${o.id}">Transformar em pedido</button> ` : ''}<button data-edorc="${o.id}">Editar</button> <button data-orc="${o.id}">Abrir</button></td></tr>`), 'Nenhum orçamento aqui.', 'cartoes');
 }
 // medidas do orçamento, que ficam guardadas como foram digitadas
 const medidas = (o) => ({ altura: num(o.dados.altura) || null, largura: num(o.dados.largura) || null, espessura: num(o.dados.espessura) || null });
@@ -199,17 +201,37 @@ function mensagem(o) {
   return `Olá, ${o.cliente}! Aqui é ${o.vendedor}, da Coisas 3D.\n\nSeu orçamento nº ${o.id}:\n${o.qtd} × ${o.descricao}\n${tamanho(medidas(o)) ? `Tamanho: ${tamanhoExtenso(medidas(o))}\n` : ''}${o.qtd > 1 ? `Valor por peça: ${reais(o.unit_cent)}\n` : ''}Total: ${reais(o.unit_cent * o.qtd)}\n${o.dados.entrega ? `Entrega prevista: ${dataBR(o.dados.entrega)}\n` : ''}\nVálido até ${dataBR(o.validade)}. Posso confirmar?`;
 }
 function abrirEdicao(o) {
-  orc = { ...orcNovo(), ...structuredClone(o.dados), cliente: o.cliente, descricao: o.descricao, vendedor: o.vendedor, qtd: String(o.qtd), sol: undefined, ed: { id: o.id, unit_cent: o.unit_cent, validade: o.validade, entrega: o.dados.entrega, mini: o.foto_mini, sol: o.solicitacao_aberta ? o.solicitacao_id : null } };
+  orc = { ...orcNovo(), ...structuredClone(o.dados), cliente: o.cliente, descricao: o.descricao, vendedor: o.vendedor, qtd: String(o.qtd), sol: undefined, ed: { id: o.id, unit_cent: o.unit_cent, validade: o.validade, entrega: o.dados.entrega, mini: o.foto_mini, sol: o.solicitacao_aberta ? o.solicitacao_id : null, pedido: o.pedido_id } };
   telaOrcar(); scrollTo(0, 0);
 }
-const faixaEdicao = () => `<p class="alerta-calc">Editando o orçamento <b>nº ${orc.ed.id}</b>. Mude o que precisar e toque em <b>Salvar alterações</b>.</p>`;
+const faixaEdicao = () => `<p class="alerta-calc">Editando o orçamento <b>nº ${orc.ed.id}</b>. Mude o que precisar e toque em <b>Salvar alterações</b>.${orc.ed.pedido ? ` O pedido nº ${orc.ed.pedido}, que já foi feito, não muda.` : ''}</p>`;
 function excluirOrcamento(o) {
   janela(`<h2>Excluir o orçamento nº ${o.id}?</h2><dl><dt>Cliente</dt><dd>${esc(o.cliente)}</dd><dt>Peça</dt><dd>${o.qtd} × ${esc(o.descricao)}</dd><dt>Total</dt><dd>${reais(o.unit_cent * o.qtd)}</dd></dl>
-    <p style="margin:0">Ele some de vez, e não dá para desfazer.${o.solicitacao_id ? ` Na solicitação nº ${o.solicitacao_id}, a peça continua com o custo e o preço atuais.` : ''}</p><p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Voltar</button><button class="perigo">Excluir</button></div>`, async () => {
+    <p style="margin:0">Ele some de vez, e não dá para desfazer.${o.solicitacao_id ? ` Na solicitação nº ${o.solicitacao_id}, a peça continua com o custo e o preço atuais.` : ''}${o.pedido_id ? ` O pedido nº ${o.pedido_id} continua em Vendas.` : ''}</p><p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Voltar</button><button class="perigo">Excluir</button></div>`, async () => {
     await api('POST', `/orcamentos/${o.id}/excluir`, {});
     if (orc.ed?.id === o.id) orc = orcNovo();
     avisar(`Orçamento nº ${o.id} excluído.`); navegar();
   });
+}
+const FEITA = { 'Ainda vou produzir': 'fila', 'Já está pronta': 'pronto', 'Já entreguei': 'entregue' };
+function converterOrc(o) {
+  const total = o.unit_cent * o.qtd;
+  const f = janela(`<h2>Transformar em pedido?</h2><dl><dt>Orçamento</dt><dd>Nº ${o.id}</dd><dt>Cliente</dt><dd>${esc(o.cliente)}</dd><dt>Vendedor</dt><dd>${esc(o.vendedor)}</dd>${o.dados.entrega ? `<dt>Entrega prevista</dt><dd>${dataBR(o.dados.entrega)}</dd>` : ''}</dl>
+    <table><tbody><tr><td>${o.qtd} × ${esc(o.descricao)}</td><td class="n">${reais(total)}</td></tr></tbody></table><div class="total"><span>Total</span><strong class="num">${reais(total)}</strong></div>
+    <fieldset><legend>Como está a peça?</legend>${opcoesRadio('feita', Object.keys(FEITA), '')}</fieldset>
+    <fieldset><legend>Forma de pagamento</legend>${opcoesRadio('pagamento', E.pagamentos, '')}</fieldset>${camposReceber()}
+    <label>Data da venda <input type="date" name="data" value="${hoje()}" max="${hoje()}" required></label>
+    <label>Observação (opcional) <textarea name="observacao" rows="2" maxlength="1000"></textarea></label>${acoes('Sim, confirmar')}`, async (f) => {
+    const etapa = FEITA[$('[name=feita]:checked', f)?.value]; if (!etapa) throw new Error('Informe como está a peça.');
+    const pagamento = $('[name=pagamento]:checked', f)?.value; if (!pagamento) throw new Error('Escolha a forma de pagamento.');
+    const data = f.data.value; if (!data || data > hoje()) throw new Error('Confira a data da venda.');
+    const quando = $('[name=quando]:checked', f)?.value, semRec = faltaReceber(quando, f.vence.value, data); if (semRec) throw new Error(semRec);
+    // marcado como aprovado na janela anterior, mas ainda não salvo
+    if (o.salvarAprovado) { await api('PUT', `/orcamentos/${o.id}`, { status: 'aprovado' }); o.status = 'aprovado'; delete o.salvarAprovado; }
+    const r = await api('POST', `/orcamentos/${o.id}/converter`, { data, etapa, pagamento, ...corpoReceber(quando, f.vence.value), observacao: f.observacao.value, total_cent: total, a_produzir: etapa === 'fila' ? o.qtd : 0 });
+    avisar(`Pedido nº ${r.id} gravado${etapa === 'fila' ? ' e na fila de produção' : ''}. Ele já está em Vendas.`); navegar();
+  });
+  $$('[name=quando]', f).forEach((r) => { r.onchange = () => mostrarVence(f, r.value); });
 }
 function verOrcamento(o) {
   const msg = mensagem(o), d = o.dados, [peso, tempo] = pesoETempo(d), mw = /^\d+/.exec(d.makerworld || '');
@@ -221,6 +243,7 @@ function verOrcamento(o) {
     <div class="campo-foto">${o.foto_mini ? `<button type="button" class="abre" id="ver-foto" aria-label="Ampliar a foto"><img class="mini" src="${esc(o.foto_mini)}" alt="Foto da peça"></button>` : '<span class="mini"></span>'}<label>${o.foto_mini ? 'Trocar a foto' : 'Adicionar a foto da peça'} <input type="file" accept="image/*" id="foto-rapida"></label></div>
     <div class="grade">${botaoZap(msg, 'principal')}<button type="button" id="copiar">Copiar mensagem</button></div>${dicaZap(o.foto_mini ? 1 : 0)}
     <label>Situação <select name="status">${[['aberto', 'Aberto'], ['aprovado', 'Aprovado'], ['recusado', 'Recusado']].map(([v, n]) => `<option value="${v}" ${v === o.status ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    ${o.pedido_id ? `<p class="alerta-calc">Este orçamento virou o <b>pedido nº ${o.pedido_id}</b>. Ele está em Vendas.</p>` : o.solicitacao_aberta ? `<p class="alerta-calc">Este orçamento faz parte da solicitação nº ${o.solicitacao_id}. Para virar pedido, use o botão de lá.</p>` : `<button type="button" class="principal" id="virar" ${o.status === 'aprovado' ? '' : 'hidden'}>Transformar em pedido</button>`}
     <div class="grade"><button type="button" id="editar">Editar</button><button type="button" id="refazer">Usar como base</button><button type="button" id="produto">Cadastrar no estoque</button><button type="button" class="perigo" id="excluir">Excluir</button></div>${acoes('Salvar situação', 'Fechar')}`, async (f) => {
     await api('PUT', `/orcamentos/${o.id}`, { status: f.status.value });
     o.status = f.status.value; mostrarOrcamentos(); avisar('Situação atualizada.');
@@ -237,6 +260,11 @@ function verOrcamento(o) {
       if (f.isConnected && $('#dlg').open) { $('#dlg').close(); verOrcamento(o); }
     } catch (e) { $('.erro', f).textContent = e.message; t.disabled = false; t.value = ''; }
   };
+  const virar = $('#virar', f);
+  if (virar) {
+    f.status.onchange = () => { virar.hidden = f.status.value !== 'aprovado'; };
+    virar.onclick = () => { $('#dlg').close(); converterOrc({ ...o, salvarAprovado: o.status !== 'aprovado' }); };
+  }
   $('#editar', f).onclick = () => { $('#dlg').close(); abrirEdicao(o); };
   $('#excluir', f).onclick = () => { $('#dlg').close(); excluirOrcamento(o); };
   $('#refazer', f).onclick = () => { orc = { ...orcNovo(), ...structuredClone(o.dados), entrega: '', sol: undefined, ed: undefined, foto: undefined }; $('#dlg').close(); telaOrcar(); scrollTo(0, 0); };

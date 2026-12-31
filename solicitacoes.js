@@ -311,7 +311,7 @@ function ligarSol() {
 // "Alifer", "Aliffer" e "Allifer" contam como o mesmo cliente
 const nomeSimples = (n) => semAcento(n.trim().split(/\s+/)[0]).replace(/(.)\1+/g, '$1');
 function vincular(s, l) {
-  const livres = l.filter((o) => !o.solicitacao_id && o.status !== 'recusado'), dele = (o) => nomeSimples(o.cliente) === nomeSimples(s.cliente);
+  const livres = l.filter((o) => !o.solicitacao_id && !o.pedido_id && o.status !== 'recusado'), dele = (o) => nomeSimples(o.cliente) === nomeSimples(s.cliente);
   livres.sort((a, b) => dele(b) - dele(a) || b.id - a.id);
   const pecas = s.itens.filter((i) => !i.produto_id && !i.orcamento_id && !i.fora);
   const f = janela(`<h2>Vincular orçamentos à solicitação nº ${s.id}</h2><p style="margin:0">Marque os orçamentos feitos para <b>${esc(s.cliente)}</b>. Cada um entra como uma peça, com o custo e o preço já calculados.</p>
