@@ -113,7 +113,7 @@ const COLUNAS_NOVAS = {
   produtos: { altura: 'REAL', largura: 'REAL', espessura: 'REAL', data_fim: 'TEXT', imagem_em: 'TEXT', personalizado: 'INTEGER NOT NULL DEFAULT 0', categoria_id: 'INTEGER', loja: 'INTEGER NOT NULL DEFAULT 1' }, // loja: aparece na vitrine
   imagens: { capa: 'TEXT' }, // tamanho médio, para a vitrine
   // etapa: vazia = pronta entrega; fila, produzindo, pronto ou entregue = encomenda
-  vendas: { motivo_bonificacao: 'TEXT', observacao: 'TEXT', aviso: 'TEXT', etapa: 'TEXT', entrega_prevista: 'TEXT', solicitacao_id: 'INTEGER', recebido_em: 'TEXT', vence: 'TEXT' }, // sem recebido_em = falta receber; vence: data combinada
+  vendas: { motivo_bonificacao: 'TEXT', observacao: 'TEXT', aviso: 'TEXT', etapa: 'TEXT', entrega_prevista: 'TEXT', solicitacao_id: 'INTEGER', recebido_em: 'TEXT', vence: 'TEXT', orcamento_id: 'INTEGER' }, // sem recebido_em = falta receber; vence: data combinada; orcamento_id: veio direto de um orçamento, sem solicitação
   // fora: pedida pelo vendedor, mas não entra no orçamento; acrescentada: incluída pela gestão; nome_pedido e qtd_pedida: como o vendedor mandou
   solicitacao_itens: { orcamento_id: 'INTEGER', fora: 'INTEGER NOT NULL DEFAULT 0', acrescentada: 'INTEGER NOT NULL DEFAULT 0', nome_pedido: 'TEXT', qtd_pedida: 'INTEGER', enviada: 'INTEGER NOT NULL DEFAULT 0', alterada: 'INTEGER NOT NULL DEFAULT 0' },
   // enviada: o vendedor já viu esta peça em um orçamento; alterada: ele mudou (1) ou incluiu (2) depois de pedir. mudancas: o resumo para a gestão conferir
@@ -122,7 +122,7 @@ const COLUNAS_NOVAS = {
   // a_produzir: peças vendidas que ainda não existem e por isso não saíram do estoque
   venda_itens: { bonificado: 'INTEGER NOT NULL DEFAULT 0', tabela_cent: 'INTEGER', a_produzir: 'INTEGER NOT NULL DEFAULT 0', personalizado: 'INTEGER NOT NULL DEFAULT 0' }, // tabela_cent: preço normal do item bonificado
 };
-const VERSAO_BANCO = 15; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
+const VERSAO_BANCO = 16; // aumente ao mudar TABELAS ou COLUNAS_NOVAS
 async function prepararBanco(env) {
   try {
     const v = await env.DB.prepare('SELECT versao FROM esquema WHERE id = 1').first();
@@ -562,7 +562,8 @@ async function vendaPorChave(env, chave) {
   const v = await env.DB.prepare('SELECT id, total_cent, etapa FROM vendas WHERE chave = ?').bind(chave).first();
   return v && { ok: true, id: v.id, total_cent: v.total_cent, etapa: v.etapa };
 }
-// ext: dados de uma solicitação aprovada { linhas, id, entrega }
+// ext: peças sob medida, de uma solicitação { linhas, id, entrega } ou de um orçamento { linhas, orcamento, entrega, etapa }
+// etapa 'pronto' ou 'entregue': as peças já existem e não passam pela fila de produção
 async function criarVenda(env, c, gestor, ext = null, extras = []) { // extras: comandos gravados junto com a venda
   const chave = texto(c.chave, 'chave', 64);
   const repetida = await vendaPorChave(env, chave); // reenvio por queda de internet
@@ -604,9 +605,11 @@ async function criarVenda(env, c, gestor, ext = null, extras = []) { // extras: 
     if (pagas) linhas.push({ ...base, ...a, q: pagas, venda: p.venda_cent, bonus: 0, depois: b.s });
     if (bonus) linhas.push({ ...base, ...b, q: bonus, venda: 0, bonus: 1, depois: 0 });
   }
-  for (const l of ext?.linhas || []) { // sob medida: sem produto no estoque, sempre para produzir
-    subtotal += l.venda * l.q; custo += l.custo * l.q; produzir += l.q;
-    linhas.push({ id: 0, codigo: 0, nome: l.nome, custo: l.custo, tabela: l.venda, pers: 1, s: 0, falta: l.q, q: l.q, venda: l.venda, bonus: 0, depois: 0 });
+  const feitas = ext?.etapa === 'pronto' || ext?.etapa === 'entregue';
+  for (const l of ext?.linhas || []) { // sob medida: sem produto no estoque, para produzir (a não ser que já esteja feita)
+    const falta = feitas ? 0 : l.q;
+    subtotal += l.venda * l.q; custo += l.custo * l.q; produzir += falta;
+    linhas.push({ id: 0, codigo: 0, nome: l.nome, custo: l.custo, tabela: l.venda, pers: 1, s: 0, falta, q: l.q, venda: l.venda, bonus: 0, depois: 0 });
   }
   // A tela informa quantas peças vão para a produção; se não bater, o estoque mudou e a pessoa precisa conferir.
   if (produzir !== (c.a_produzir ?? 0)) throw new Erro(409, 'O estoque mudou agora há pouco. Confira o pedido e confirme de novo.');
@@ -621,8 +624,8 @@ async function criarVenda(env, c, gestor, ext = null, extras = []) { // extras: 
   const t = agora(), j = JSON.stringify(linhas), x = (k) => `json_extract(j.value, '$.${k}')`;
   // Poucos comandos, qualquer que seja o número de itens: o plano gratuito limita as consultas por acesso.
   const cmds = [
-    env.DB.prepare(`INSERT INTO vendas (chave, vendedor, cliente, data, pagamento, subtotal_cent, desconto_cent, total_cent, custo_cent, motivo_bonificacao, observacao, aviso, etapa, entrega_prevista, solicitacao_id, criado_em, recebido_em, vence)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(chave, vendedor, cliente, data, pagamento, subtotal, desconto, total, custo, motivo, observacao, produzir ? AVISO_PRODUCAO : null, produzir ? 'fila' : null, ext?.entrega || null, ext?.id || null, t, recebido, vence),
+    env.DB.prepare(`INSERT INTO vendas (chave, vendedor, cliente, data, pagamento, subtotal_cent, desconto_cent, total_cent, custo_cent, motivo_bonificacao, observacao, aviso, etapa, entrega_prevista, solicitacao_id, criado_em, recebido_em, vence, orcamento_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(chave, vendedor, cliente, data, pagamento, subtotal, desconto, total, custo, motivo, observacao, produzir ? AVISO_PRODUCAO : null, produzir ? 'fila' : feitas ? ext.etapa : null, ext?.entrega || null, ext?.id || null, t, recebido, vence, ext?.orcamento || null),
     env.DB.prepare(`UPDATE produtos SET estoque = estoque - (SELECT SUM(${x('s')}) FROM json_each(?) j WHERE ${x('id')} = produtos.id)
       WHERE id IN (SELECT ${x('id')} FROM json_each(?) j)`).bind(j, j),
     env.DB.prepare(`INSERT INTO venda_itens (venda_id, produto_id, codigo, nome, qtd, venda_cent, custo_cent, bonificado, tabela_cent, a_produzir, personalizado)
@@ -634,7 +637,7 @@ async function criarVenda(env, c, gestor, ext = null, extras = []) { // extras: 
       FROM json_each(?) j JOIN produtos p ON p.id = ${x('id')} JOIN vendas v ON v.chave = ? WHERE ${x('s')} > 0 ORDER BY j.key`)
       .bind(`${cliente}: ${motivo}`, cliente, data, t, j, chave),
   ];
-  if (ext) cmds.push(env.DB.prepare("UPDATE solicitacoes SET status = 'convertida', venda_id = (SELECT id FROM vendas WHERE chave = ?) WHERE id = ?").bind(chave, ext.id));
+  if (ext?.id) cmds.push(env.DB.prepare("UPDATE solicitacoes SET status = 'convertida', venda_id = (SELECT id FROM vendas WHERE chave = ?) WHERE id = ?").bind(chave, ext.id));
   cmds.push(...extras);
   // O batch é uma transação: ou grava tudo, ou nada.
   try { await env.DB.batch(cmds); } catch (e) {
@@ -877,7 +880,8 @@ async function mudarPecas(env, id, c) {
     if (new Set(ids).size !== ids.length) throw new Erro(400, 'O mesmo orçamento foi escolhido duas vezes.');
     const alvos = l.map((x) => x.item).filter(Boolean);
     if (new Set(alvos).size !== alvos.length) throw new Erro(400, 'Dois orçamentos foram para a mesma peça. Escolha uma peça para cada um.');
-    const { results } = await env.DB.prepare(`SELECT o.*, (SELECT i.solicitacao_id FROM solicitacao_itens i JOIN solicitacoes x ON x.id = i.solicitacao_id WHERE i.orcamento_id = o.id AND x.status <> 'encerrada') AS outra
+    const { results } = await env.DB.prepare(`SELECT o.*, (SELECT i.solicitacao_id FROM solicitacao_itens i JOIN solicitacoes x ON x.id = i.solicitacao_id WHERE i.orcamento_id = o.id AND x.status <> 'encerrada') AS outra,
+      (SELECT MAX(id) FROM vendas WHERE orcamento_id = o.id AND status = 'ok') AS pedido
       FROM orcamentos o WHERE o.id > ? AND o.id IN (SELECT value FROM json_each(?))`).bind(env.corte.orc, JSON.stringify(ids)).all();
     const mudou = [], novas = [];
     for (const x of l) {
@@ -885,6 +889,7 @@ async function mudarPecas(env, id, c) {
       if (!o) throw new Erro(404, 'Orçamento não encontrado. Atualize a tela.');
       if (o.outra === id) continue; // reenvio por queda de internet
       if (o.outra) throw new Erro(409, `O orçamento nº ${o.id} já está na solicitação nº ${o.outra}.`);
+      if (o.pedido) throw new Erro(409, `O orçamento nº ${o.id} já virou o pedido nº ${o.pedido}.`);
       if (!x.item) { novas.push(levarOrcamento({}, o)); continue; }
       const i = pecas.find((p) => p.id === x.item);
       if (!i) throw new Erro(400, 'Peça não encontrada nesta solicitação.');
@@ -1045,8 +1050,24 @@ async function criarOrcamento(env, c) {
   if (alvo) await mudarPecas(env, alvo.id, { acao: 'vincular', orcamentos: [{ id, item: alvo.item || null }] });
   return { ok: true, id };
 }
+// pedido valendo de cada orçamento: feito direto dele ou pela solicitação em que ele entrou
+const PEDIDO_DO_ORCAMENTO = `(SELECT oid, MAX(vid) AS pedido_id FROM (SELECT orcamento_id AS oid, id AS vid FROM vendas WHERE status = 'ok' AND orcamento_id IS NOT NULL
+  UNION ALL SELECT i.orcamento_id, x.id FROM vendas x JOIN solicitacao_itens i ON i.solicitacao_id = x.solicitacao_id WHERE x.status = 'ok' AND i.orcamento_id IS NOT NULL AND i.fora = 0) GROUP BY oid)`;
+async function converterOrcamento(env, id, c) {
+  const o = await env.DB.prepare(`SELECT o.*, w.pedido_id, (SELECT MAX(s.id) FROM solicitacao_itens i JOIN solicitacoes s ON s.id = i.solicitacao_id WHERE i.orcamento_id = o.id AND s.status IN ('nova', 'respondida')) AS aberta,
+    (SELECT MAX(id) FROM vendas WHERE orcamento_id = o.id) AS anterior, (SELECT chave FROM vendas WHERE orcamento_id = o.id AND status = 'ok') AS direto FROM orcamentos o LEFT JOIN ${PEDIDO_DO_ORCAMENTO} w ON w.oid = o.id WHERE o.id = ?`).bind(id).first();
+  if (!o) throw new Erro(404, 'Este orçamento foi excluído.');
+  if (o.direto) return vendaPorChave(env, o.direto); // reenvio por queda de internet, ou outra pessoa transformou antes
+  if (o.pedido_id) throw new Erro(409, `Este orçamento já virou o pedido nº ${o.pedido_id}.`);
+  if (o.aberta) throw new Erro(409, `Este orçamento faz parte da solicitação nº ${o.aberta}. Transforme em pedido por lá.`);
+  if (o.status !== 'aprovado') throw new Erro(409, 'Marque o orçamento como aprovado antes de transformar em pedido.');
+  const etapa = escolha(c.etapa, ['fila', 'pronto', 'entregue'], 'situação da peça'), d = JSON.parse(o.dados);
+  const chave = `orcamento-${id}-${o.anterior || 0}`; // dois envios ao mesmo tempo disputam a mesma chave; cancelado o pedido, a chave muda
+  return criarVenda(env, { chave, vendedor: o.vendedor, cliente: o.cliente, data: c.data, pagamento: c.pagamento, observacao: c.observacao, total_cent: c.total_cent, a_produzir: c.a_produzir, a_receber: c.a_receber, vence: c.vence, itens: [] },
+    true, { orcamento: id, etapa, entrega: /^\d{4}-\d{2}-\d{2}$/.test(d.entrega || '') ? d.entrega : null, linhas: [{ nome: o.descricao, q: o.qtd, venda: o.unit_cent, custo: o.custo_cent }] });
+}
 async function listarOrcamentos(env) {
-  const r = await env.DB.prepare(`SELECT o.*, v.sid AS solicitacao_id, v.aberta AS solicitacao_aberta, f.mini AS foto_mini FROM orcamentos o LEFT JOIN orcamento_fotos f ON f.orcamento_id = o.id
+  const r = await env.DB.prepare(`SELECT o.*, v.sid AS solicitacao_id, v.aberta AS solicitacao_aberta, w.pedido_id, f.mini AS foto_mini FROM orcamentos o LEFT JOIN ${PEDIDO_DO_ORCAMENTO} w ON w.oid = o.id LEFT JOIN orcamento_fotos f ON f.orcamento_id = o.id
     LEFT JOIN (SELECT i.orcamento_id, MAX(s.id) AS sid, MAX(s.status IN ('nova', 'respondida')) AS aberta FROM solicitacao_itens i JOIN solicitacoes s ON s.id = i.solicitacao_id
       WHERE i.orcamento_id IS NOT NULL AND s.status <> 'encerrada' GROUP BY i.orcamento_id) v ON v.orcamento_id = o.id WHERE o.id > ? ORDER BY o.id DESC LIMIT 500`).bind(env.corte.orc).all();
   return { orcamentos: r.results.map(({ chave, dados, ...o }) => ({ ...o, dados: JSON.parse(dados) })) };
@@ -1393,6 +1414,7 @@ async function rotear(req, ambiente, ctx) {
   if ((m = /^PUT \/orcamentos\/(\d+)\/foto$/.exec(rota))) return trocarFotoOrcamento(env, +m[1], corpo);
   if (rota === 'POST /orcamentos') return criarOrcamento(env, corpo);
   if ((m = /^PUT \/orcamentos\/(\d+)$/.exec(rota))) return mudarOrcamento(env, +m[1], corpo);
+  if ((m = /^POST \/orcamentos\/(\d+)\/converter$/.exec(rota))) return converterOrcamento(env, +m[1], corpo);
   if ((m = /^POST \/orcamentos\/(\d+)\/excluir$/.exec(rota))) return excluirOrcamento(env, +m[1]);
   throw new Erro(404, 'Endereço não encontrado.');
 }
