@@ -28,6 +28,7 @@ No repositório: **Settings > Pages > Deploy from a branch > main > / (root) > S
 - **Bonificar:** na tela Vender, marca peças que saem de graça, com motivo. Só no acesso com senha. O controle fica em Vendas.
 - **Orçar:** calcula o preço da peça, gera a mensagem para o cliente e guarda os orçamentos. Os custos ficam em Parâmetros, no banco, e não neste repositório.
 - **Orçamentos salvos:** na lista da Calculadora, dá para editar, excluir ou usar como base.
+- **Alterar a solicitação:** o vendedor muda o que pediu enquanto não virou pedido. Ela volta para análise, e a gestão vê o resumo do que mudou.
 - **Notificações:** cada aparelho liga as suas. O vendedor é avisado quando o orçamento fica pronto; a gestão, quando chega solicitação ou pedido da vitrine. Usa Web Push (`notificacoes.js`, `sw.js`), sem serviço pago. A chave fica no banco.
 - **Foto no orçamento:** uma por peça, enviada ao cliente com a mensagem do WhatsApp (`envio.js`). No computador ela fica copiada, para colar na conversa.
 - **Peças sob medida (em Orçar):** o vendedor solicita com fotos e medidas, a gestão responde com custo, preço e imagem, e o vendedor transforma em pedido de produção. A gestão pode acrescentar peças, calcular cada uma na calculadora completa, vincular orçamentos já salvos e deixar fora peças pedidas.

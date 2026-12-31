@@ -45,18 +45,19 @@ async function telaSolicitacoes() {
   if (E.vendedor) sol.vendedor = E.vendedor;
   tela.innerHTML = `<div class="topo"><h1>${E.vendedor ? 'Orçar peça sob medida' : 'Orçar'}</h1>${E.vendedor ? botaoAvisos() : ''}</div>${abas()}
   <datalist id="clientes">${E.clientes.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
-  ${!E.vendedor || E.avisos ? '<section class="cartao" id="lista-sol"></section>' : ''}
-  <details class="cartao" id="nova-sol" ${E.vendedor ? 'open' : ''} style="margin:1rem 0"><summary>Nova solicitação de orçamento</summary>
+  ${!E.vendedor || (E.avisos && !sol.ed) ? '<section class="cartao" id="lista-sol"></section>' : ''}
+  <details class="cartao" id="nova-sol" ${E.vendedor ? 'open' : ''} style="margin:1rem 0"><summary>${sol.ed ? `Alterar a solicitação nº ${sol.ed.id}` : 'Nova solicitação de orçamento'}</summary>
   <form id="f-sol" class="pilha" novalidate>
-    <p class="fraco pequeno" style="margin:0">Para estátuas e outras peças feitas sob medida. ${E.vendedor ? 'O Jellison analisa e devolve com o preço.' : 'Vai para a lista de análise.'}</p>
+    ${sol.ed ? `<p class="alerta-prod" style="margin:0">${sol.ed.status === 'respondida' ? 'Ao salvar, o preço atual deixa de valer. O Jellison confere e devolve o orçamento novo.' : 'Mude o que precisar e toque em Salvar alteração.'}</p>` : ''}
+    <p ${sol.ed ? 'hidden' : ''} class="fraco pequeno" style="margin:0">Para estátuas e outras peças feitas sob medida. ${E.vendedor ? 'O Jellison analisa e devolve com o preço.' : 'Vai para a lista de análise.'}</p>
     <fieldset><legend>Vendedor</legend>${opcoesRadio('vendedor', E.vendedores, sol.vendedor)}</fieldset>
     <label>Nome do cliente <input name="cliente" list="clientes" maxlength="120" autocomplete="off" value="${esc(sol.cliente)}"></label>
     <div id="pecas" class="pilha"></div>
     <button type="button" id="mais-peca">+ Outra peça sob medida</button>
     <div><b class="pequeno">Produtos do catálogo no mesmo pedido (opcional)</b><div id="catalogo"></div><button type="button" id="mais-cat" class="texto">+ Incluir produto do catálogo</button></div>
     <label>Observação geral (opcional) <textarea name="observacao" rows="2" maxlength="1000">${esc(sol.observacao)}</textarea></label>
-    <p class="erro" role="alert"></p><button class="principal">Enviar para análise</button></form></details>
-  ${E.vendedor && !E.avisos ? '<section class="cartao" id="lista-sol"></section>' : ''}`;
+    <p class="erro" role="alert"></p><button class="principal">${sol.ed ? 'Salvar alteração' : 'Enviar para análise'}</button>${sol.ed ? '<button type="button" id="desistir">Sair sem alterar</button>' : ''}</form></details>
+  ${E.vendedor && !E.avisos && !sol.ed ? '<section class="cartao" id="lista-sol"></section>' : ''}`;
   const f = $('#f-sol');
   desenharPecas(); desenharCatalogo();
   f.oninput = (ev) => {
@@ -79,6 +80,7 @@ async function telaSolicitacoes() {
     else if (b.dataset.tirapeca) { sol.pecas.splice(+p.dataset.p, 1); desenharPecas(); }
     else if (c) { sol.catalogo.splice(+c.dataset.cat, 1); desenharCatalogo(); }
   };
+  if (sol.ed) $('#desistir').onclick = () => { const id = sol.ed.id; sol = solGuardada || solNova(); solGuardada = null; navegar(); verSolicitacao(id); };
   $('#mais-peca').onclick = () => { sol.pecas.push(pecaNova()); desenharPecas(); };
   $('#mais-cat').onclick = () => {
     const l = ordenar(E.produtos.filter((p) => aVenda(p) && p.venda_cent));
@@ -86,7 +88,8 @@ async function telaSolicitacoes() {
     if (sol.catalogo.length < 10) { sol.catalogo.push({ id: String(l[0].id), qtd: '1' }); desenharCatalogo(); }
   };
   f.onsubmit = (ev) => { ev.preventDefault(); enviarSolicitacao(f); };
-  const alvo = $('#lista-sol'); alvo.innerHTML = '<p class="fraco">Carregando...</p>';
+  const alvo = $('#lista-sol'); if (!alvo) return;
+  alvo.innerHTML = '<p class="fraco">Carregando...</p>';
   try { solicitacoes = (await api('GET', '/solicitacoes')).solicitacoes; if (alvo.isConnected) desenharLista(); } catch (e) { if (alvo.isConnected) alvo.innerHTML = `<p class="erro">${esc(e.message)}</p>`; }
 }
 function desenharPecas() {
@@ -100,7 +103,7 @@ function desenharPecas() {
     <div><b class="pequeno">Fotos de referência (até 3)</b><div class="fotos">${p.fotos.map((x, i) => `<span><img class="mini" src="${x.mini}" alt="Foto ${i + 1}"><button type="button" data-tirafoto="${i}" aria-label="Tirar foto ${i + 1}">×</button></span>`).join('')}</div>
     ${p.fotos.length < 3 ? `<input type="file" accept="image/*" multiple aria-label="Escolher fotos da peça ${k + 1}">` : ''}</div>
     <label>Detalhes da peça (opcional) <textarea data-c="observacao" rows="2" maxlength="1000" placeholder="Ex.: pose, roupa, base com nome gravado">${esc(p.observacao)}</textarea></label></div>`).join('');
-  $('#mais-peca').hidden = sol.pecas.length >= 5;
+  $('#mais-peca').hidden = sol.pecas.filter((p) => !p.id).length >= 5 || sol.pecas.length >= 20;
 }
 function desenharCatalogo() {
   const l = ordenar(E.produtos.filter((p) => aVenda(p) && p.venda_cent));
@@ -115,11 +118,20 @@ async function enviarSolicitacao(f) {
       const n = sol.pecas.length > 1 ? `Peça ${k + 1}: ` : '';
       if (!p.nome.trim()) throw new Error(`${n}informe o nome da peça.`);
       const m = { altura: lerMedida(p.altura, `${n}altura`), largura: lerMedida(p.largura, `${n}largura`), espessura: lerMedida(p.espessura, `${n}profundidade`) };
-      if (!m.altura && !m.largura && !m.espessura) throw new Error(`${n}informe pelo menos uma medida aproximada.`);
-      if (!p.cor) throw new Error(`${n}escolha multicor ou monocromática.`);
-      if (!p.necessaria_em) throw new Error(`${n}informe a data em que o cliente precisa.`);
+      if (!p.livre && !m.altura && !m.largura && !m.espessura) throw new Error(`${n}informe pelo menos uma medida aproximada.`);
+      if (!p.livre && !p.cor) throw new Error(`${n}escolha multicor ou monocromática.`);
+      if (!p.livre && !p.necessaria_em) throw new Error(`${n}informe a data em que o cliente precisa.`);
       return { ...p, ...m, qtd: lerInteiro(p.qtd, `${n}quantidade`) };
     });
+    if (sol.ed) {
+      if (!sol.chave) sol.chave = crypto.randomUUID();
+      b.disabled = true; b.textContent = 'Salvando...';
+      const { id, status, revisao } = sol.ed;
+      await api('PUT', `/solicitacoes/${id}`, { chave: sol.chave, status, revisao, cliente: sol.cliente.trim(), observacao: sol.observacao, pecas: pecas.map(({ livre, fotos, ...p }) => ({ ...p, fotos: fotos.map((x) => (x.id ? { id: x.id } : x)) })), catalogo: sol.catalogo.map((c) => ({ produto_id: +c.id, qtd: lerInteiro(c.qtd, 'Quantidade') })) }, 90000);
+      sol = solGuardada || solNova(); solGuardada = null; scrollTo(0, 0); await recarregar(); await navegar();
+      janela(`<h2>Solicitação nº ${id} alterada</h2><p style="margin:0">Ela voltou para o Jellison conferir. Quando o preço estiver pronto, aparece um número ao lado de Orçar, no menu.</p><p class="erro"></p><div class="acoes"><button type="button" class="principal" data-fechar>Fechar</button></div>`, async () => {});
+      return;
+    }
     // a chave evita solicitação repetida se a internet cair no envio
     if (!sol.chave) sol.chave = crypto.randomUUID();
     b.disabled = true; b.textContent = 'Enviando...';
@@ -129,7 +141,17 @@ async function enviarSolicitacao(f) {
     await navegar();
     janela(`<h2>Solicitação nº ${r.id} enviada</h2><p style="margin:0">${E.vendedor ? 'Quando o preço estiver pronto, aparece um número ao lado de Orçar, no menu.' : 'Ela já está na lista de análise.'}</p>
       ${E.vendedor ? `<a class="botao claro" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Avisar o Jellison no WhatsApp</a>` : ''}<p class="erro"></p><div class="acoes"><button type="button" class="principal" data-fechar>Fechar</button></div>`, async () => {});
-  } catch (e) { erro.textContent = e.message[0].toUpperCase() + e.message.slice(1); if (b.isConnected) { b.disabled = false; b.textContent = 'Enviar para análise'; } }
+  } catch (e) { erro.textContent = e.message[0].toUpperCase() + e.message.slice(1); if (b.isConnected) { b.disabled = false; b.textContent = sol.ed ? 'Salvar alteração' : 'Enviar para análise'; } }
+}
+// o vendedor muda o que pediu: o mesmo formulário, já preenchido
+let solGuardada = null; // uma solicitação nova que estava sendo preenchida volta depois
+function alterarSolicitacao(s) {
+  if (!sol.ed && (sol.cliente || sol.pecas.some((p) => p.nome || p.fotos.length))) solGuardada = sol;
+  sol = { ...solNova(), vendedor: s.vendedor, cliente: s.cliente, observacao: s.observacao || '', ed: { id: s.id, status: s.status, revisao: s.revisao },
+    pecas: noOrcamento(s).filter((i) => !i.produto_id).map((i) => ({ id: i.id, livre: !!i.acrescentada, nome: i.nome, qtd: String(i.qtd), altura: medida(i.altura), largura: medida(i.largura), espessura: medida(i.espessura), cor: i.cor || '', cor_detalhe: i.cor_detalhe || '', necessaria_em: i.necessaria_em || '', observacao: i.observacao || '', fotos: i.fotos.filter((x) => x.tipo === 'referencia').map((x) => ({ id: x.id, mini: x.mini })) })),
+    catalogo: s.itens.filter((i) => i.produto_id).map((i) => ({ id: String(i.produto_id), qtd: String(i.qtd) })) };
+  if (!sol.pecas.length) sol.pecas.push(pecaNova());
+  scrollTo(0, 0); navegar();
 }
 function desenharLista() {
   const peso = (s) => (E.vendedor ? { respondida: 0, nova: 1 } : { nova: 0, respondida: 1 })[s.status] ?? 2;
@@ -138,7 +160,7 @@ function desenharLista() {
     const ft = s.itens.flatMap((i) => i.fotos), c = ft.find((x) => x.tipo === 'estimada') || ft[0], prazo = s.itens.map((i) => i.necessaria_em).filter(Boolean).sort()[0];
     const pecas = noOrcamento(s), nomes = pecas.slice(0, 3).map((i) => `${i.qtd} × ${esc(i.nome)}`).join('<br>') + (pecas.length > 3 ? `<br>e mais ${pecas.length - 3} ${pecas.length > 4 ? 'peças' : 'peça'}` : '');
     return `<tr data-sol="${s.id}"><td class="cf">${c ? `<img class="mini" src="${esc(c.mini)}" alt="">` : '<span class="mini"></span>'}</td><td><b>${esc(s.cliente)}</b><br><span class="pequeno">${nomes}</span><br><span class="fraco pequeno">Nº ${s.id} · ${dataBR(s.data)}${E.vendedor ? '' : ` · ${esc(s.vendedor)}`}</span></td>
-      <td><span class="etapa ${classeSol(s)}">${situacaoSol(s)}</span>${s.status === 'respondida' ? `<br><b class="num">${reais(totalSol(s))}</b>` : s.status === 'nova' && prazo ? `<br><span class="pequeno">Precisa até ${dataBR(prazo)}</span>` : ''}${!E.vendedor && s.status === 'nova' && noOrcamento(s).some((i) => !i.produto_id && i.venda_cent) ? `<br><span class="pequeno">${noOrcamento(s).filter((i) => i.venda_cent).length} de ${noOrcamento(s).length} com preço</span>` : ''}</td><td class="n"><button data-sol="${s.id}" ${s.status === (E.vendedor ? 'respondida' : 'nova') ? 'class="principal"' : ''}>${!E.vendedor && s.status === 'nova' ? 'Analisar' : E.vendedor && s.status === 'respondida' ? 'Ver orçamento' : 'Ver'}</button></td></tr>`;
+      <td><span class="etapa ${classeSol(s)}">${situacaoSol(s)}</span>${s.status === 'respondida' ? `<br><b class="num">${reais(totalSol(s))}</b>` : s.status === 'nova' && prazo ? `<br><span class="pequeno">Precisa até ${dataBR(prazo)}</span>` : ''}${!E.vendedor && s.status === 'nova' && noOrcamento(s).some((i) => !i.produto_id && i.venda_cent) ? `<br><span class="pequeno">${noOrcamento(s).filter((i) => i.venda_cent).length} de ${noOrcamento(s).length} com preço</span>` : ''}${!E.vendedor && s.mudancas ? '<br><span class="etapa fila">Alterada pelo vendedor</span>' : ''}</td><td class="n"><button data-sol="${s.id}" ${s.status === (E.vendedor ? 'respondida' : 'nova') ? 'class="principal"' : ''}>${!E.vendedor && s.status === 'nova' ? 'Analisar' : E.vendedor && s.status === 'respondida' ? 'Ver orçamento' : 'Ver'}</button></td></tr>`;
   }), 'Nenhuma solicitação ainda.', 'cartao-foto');
 }
 
@@ -162,7 +184,7 @@ async function verSolicitacao(id) {
   let s; try { s = await api('GET', `/solicitacoes/${id}`); } catch (e) { avisar(e.message); return; }
   const pecas = noOrcamento(s).filter((i) => !i.produto_id), fora = s.itens.filter((i) => i.fora), cat = s.itens.filter((i) => i.produto_id), aberta = s.status === 'nova' || s.status === 'respondida', analisar = aberta && !E.vendedor;
   const val = new Date(); val.setDate(val.getDate() + configAtual().validade_dias);
-  const bloco = (i) => `<div class="peca pilha" data-item="${i.id}"><h3 style="margin:0">${i.qtd} × ${esc(i.nome)}</h3>
+  const bloco = (i) => `<div class="peca pilha" data-item="${i.id}"><h3 style="margin:0">${i.qtd} × ${esc(i.nome)}${analisar && i.alterada ? ` <span class="etapa fila">${i.alterada === 2 ? 'Peça nova' : 'Alterada pelo vendedor'}</span>` : ''}</h3>
     <dl>${analisar && i.nome_pedido && (i.nome_pedido !== i.nome || i.qtd_pedida !== i.qtd) ? `<dt>Pedida como</dt><dd>${i.qtd_pedida} × ${esc(i.nome_pedido)}</dd>` : ''}${detalhesPeca(i, analisar && !i.orcamento_id ? 'Tamanho pedido' : 'Tamanho')}
     ${(!analisar || i.orcamento_id) && i.venda_cent ? `<dt>Preço por peça</dt><dd><b>${reais(i.venda_cent)}</b></dd>` : ''}${(!analisar || i.orcamento_id) && !E.vendedor && i.custo_cent !== null ? `<dt>Custo por peça</dt><dd>${reais(i.custo_cent)}</dd>` : ''}</dl>
     ${i.observacao ? `<p class="obs"><b>Detalhes:</b> ${esc(i.observacao)}</p>` : ''}${tiraFotos(i, 'referencia', 'Fotos de referência')}${tiraFotos(i, 'estimada', 'Foto da peça')}
@@ -176,6 +198,7 @@ async function verSolicitacao(id) {
   const f = janela(`<h2>Solicitação nº ${s.id}</h2><p style="margin:0"><span class="etapa ${classeSol(s)}">${situacaoSol(s)}</span></p>
     <dl><dt>Cliente</dt><dd>${esc(s.cliente)}</dd><dt>Vendedor</dt><dd>${esc(s.vendedor)}</dd><dt>Pedida em</dt><dd>${dataBR(s.data)}</dd>${!analisar && s.entrega_prevista ? `<dt>Entrega prevista</dt><dd>${dataBR(s.entrega_prevista)}</dd>` : ''}${!analisar && s.validade ? `<dt>Válido até</dt><dd>${dataBR(s.validade)}</dd>` : ''}</dl>
     ${s.observacao ? `<p class="obs"><b>Observação:</b> ${esc(s.observacao)}</p>` : ''}${s.motivo ? `<p class="obs"><b>Encerrada porque:</b> ${esc(s.motivo)}</p>` : ''}${!analisar && s.recado ? `<p class="obs"><b>Recado do Jellison:</b> ${esc(s.recado)}</p>` : ''}
+    ${analisar && s.mudancas ? `<div class="alerta-prod"><b>O que ${esc(s.vendedor)} mudou:</b><ul class="mudancas">${s.mudancas.split('\n').map((x) => `<li>${esc(x[0].toUpperCase() + x.slice(1))}</li>`).join('')}</ul>Confira os preços antes de enviar.</div>` : ''}
     ${pecas.map(bloco).join('')}
     ${fora.length ? `<div><b class="pequeno">${analisar ? 'Pedidas pelo vendedor, fora do orçamento' : 'Peças pedidas que não entraram'}</b><ul class="cats">${fora.map((i) => `<li><span>${i.qtd} × ${esc(i.nome)}</span>${analisar ? `<button type="button" data-peca="incluir" data-id="${i.id}">Voltar a incluir</button>` : ''}</li>`).join('')}</ul></div>` : ''}
     ${analisar ? '<div class="grade"><button type="button" id="outra-peca">+ Orçar outra peça</button><button type="button" id="vincular">Vincular orçamentos prontos</button></div>' : ''}
@@ -184,10 +207,12 @@ async function verSolicitacao(id) {
     ${analisar ? `<div class="grade"><label>Entrega prevista <input type="date" name="entrega" value="${s.entrega_prevista || ''}"></label><label>Orçamento vale até <input type="date" name="validade" min="${hoje()}" value="${s.validade && s.validade >= hoje() ? s.validade : iso(val)}"></label></div>
       <label>Recado para o vendedor (opcional) <textarea name="recado" rows="2" maxlength="1000">${esc(s.recado)}</textarea></label>` : ''}
     ${pronta ? `<div class="grade">${botaoZap(msg, 'claro')}<button type="button" class="principal" id="converter">Transformar em pedido</button></div>${dicaZap(paraEnviar.length)}` : ''}
+    ${E.vendedor && aberta ? '<button type="button" id="alterar">Alterar este pedido</button>' : ''}
     ${solVencida(s) && E.vendedor ? '<p class="alerta-prod">A validade passou. Peça ao Jellison para atualizar o orçamento.</p>' : ''}
     <label class="motivo" hidden>Por que encerrar? <input name="motivo" maxlength="200" placeholder="Ex.: cliente desistiu"></label>
     <p class="erro" role="alert"></p><div class="acoes"><button type="button" data-fechar>Fechar</button>${aberta ? '<button type="button" class="perigo" id="encerrar">Encerrar</button>' : s.status === 'encerrada' && !E.vendedor ? '<button type="button" class="perigo" id="apagar">Era teste: apagar</button>' : ''}${analisar ? `<button type="button" id="rascunho">Guardar rascunho</button><button class="${pronta ? '' : 'principal'}">${s.status === 'respondida' ? 'Atualizar orçamento' : 'Enviar ao vendedor'}</button>` : ''}</div>`,
   async (f) => { const { avisados } = await responder(f, s.id, true); avisar(`Orçamento da solicitação nº ${s.id} enviado para ${s.vendedor}.`); navegar(); const total = totalSol(await api('GET', `/solicitacoes/${s.id}`)); setTimeout(() => avisarVendedor(s, total, avisados)); });
+  f.dataset.revisao = s.revisao || 0;
   if (!analisar) f.onsubmit = (ev) => ev.preventDefault();
   if (pronta) ligarZap(f, msg, paraEnviar);
   const tentar = (id, fn) => { const b = $(id, f); if (b) b.onclick = async () => { b.disabled = true; $('.erro', f).textContent = ''; try { await fn(b); } catch (e) { $('.erro', f).textContent = e.message; } b.disabled = false; }; };
@@ -199,6 +224,7 @@ async function verSolicitacao(id) {
     await api('POST', `/solicitacoes/${s.id}/encerrar`, { motivo: f.motivo.value }); $('#dlg').close(); avisar('Solicitação encerrada.'); navegar();
   });
   if ($('#apagar', f)) $('#apagar', f).onclick = () => { $('#dlg').close(); apagarRegistro('solicitacoes', s.id, 'a solicitação'); };
+  if ($('#alterar', f)) $('#alterar', f).onclick = () => { $('#dlg').close(); alterarSolicitacao(s); };
   if (pronta) $('#converter', f).onclick = () => { $('#dlg').close(); converter(s); };
   $$('[data-calc]', f).forEach((b) => tentar(`[data-calc="${b.dataset.calc}"]`, async () => {
     await responder(f, s.id, false); // guarda o que já foi digitado
@@ -219,14 +245,14 @@ function avisarVendedor(s, total, avisados) {
     <a class="botao principal" id="avisar-zap" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Avisar no WhatsApp</a><p class="erro"></p><div class="acoes"><button type="button" data-fechar>Fechar</button></div>`, async () => {});
 }
 async function responder(f, id, pronto) {
-  const itens = [];
+  const itens = [], revisao = +f.dataset.revisao;
   for (const d of $$('[data-item]', f)) {
     const v = (k) => $(`[data-r=${k}]`, d).value, dinheiro = (k, n) => (v(k).trim() ? lerDinheiro(v(k), n) : null), arq = $('[data-r=imagem]', d).files[0];
     if (!$('[data-r=custo]', d)) { if (arq) itens.push({ id: +d.dataset.item, imagem: await prepararFoto(arq) }); continue; } // o orçamento vinculado já tem os valores
     itens.push({ id: +d.dataset.item, custo_cent: dinheiro('custo', 'Custo'), venda_cent: dinheiro('venda', 'Preço'), altura: lerMedida(v('altura'), 'Altura'), largura: lerMedida(v('largura'), 'Largura'), espessura: lerMedida(v('espessura'), 'Profundidade'), ...(arq ? { imagem: await prepararFoto(arq) } : {}) });
   }
   if (pronto && itens.some((i) => i.venda_cent < i.custo_cent) && !f.dataset.ciente) { f.dataset.ciente = '1'; throw new Error('Atenção: há preço menor que o custo. Se é isso mesmo, clique de novo.'); }
-  return api('PUT', `/solicitacoes/${id}/resposta`, { itens, pronto, entrega_prevista: f.entrega.value || null, validade: f.validade.value || null, recado: f.recado.value }, 90000);
+  return api('PUT', `/solicitacoes/${id}/resposta`, { itens, pronto, revisao, entrega_prevista: f.entrega.value || null, validade: f.validade.value || null, recado: f.recado.value }, 90000);
 }
 const detalhesPeca = (i, rotulo) => `${tamanho(i) ? `<dt>${rotulo}</dt><dd>${tamanho(i)}</dd>` : ''}${i.cor ? `<dt>Cor</dt><dd>${CORES[i.cor]}${i.cor_detalhe ? `: ${esc(i.cor_detalhe)}` : ''}</dd>` : ''}${i.necessaria_em ? `<dt>Cliente precisa em</dt><dd>${dataBR(i.necessaria_em)}</dd>` : ''}`;
 

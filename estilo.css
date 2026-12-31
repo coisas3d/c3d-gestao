@@ -293,3 +293,5 @@ tr[data-sol]{cursor:pointer}
 .convite{display:grid;grid-template-columns:1fr auto;gap:.6rem 1rem;align-items:center;max-width:1224px;margin:1.25rem 1.75rem 0;padding:1rem 1.15rem;background:var(--laranja-luz);border:1px solid #ffb27d;border-radius:10px}
 @media(max-width:760px){.convite{grid-template-columns:1fr;margin:1rem .9rem 0}.convite .acoes button{flex:1}}
 body.no-pedido .convite{display:none}
+.mudancas{margin:.3rem 0;padding-left:1.2rem}.mudancas li{overflow-wrap:anywhere}
+#alterar{width:100%}
